@@ -1,5 +1,5 @@
 // ── DPUse Framework
-import { ConnectorError, getValueDelimiterCharacter, ignoreErrors, parseDelimitedPreview, resolveDecoderId } from '@dpuse/dpuse-shared'; // TODO: This should be  Module or Tool error?
+import { ConnectorError, constructTextDecoder, getValueDelimiterCharacter, ignoreErrors, parseDelimitedPreview } from '@dpuse/dpuse-shared'; // TODO: This should be  Module or Tool error?
 import type {
     ParsedRecord,
     ParsedRecordsChunk,
@@ -9,6 +9,7 @@ import type {
     ParseStreamOptions,
     ParseStreamSummary,
     SampleIssue,
+    ToolConfig,
     ValueDelimiterId
 } from '@dpuse/dpuse-shared';
 
@@ -63,7 +64,12 @@ const state: { rustBindingsPromise: Promise<RustBindings> | undefined } = {
  * browser supports one (Chromium), or chunk by chunk where it does not (Safari).
  */
 export class Tool implements ParserInterface {
+    private readonly toolConfigs;
     readonly config = config;
+
+    constructor(toolConfigs: ToolConfig[]) {
+        this.toolConfigs = toolConfigs;
+    }
 
     /**
      * Parse stream. Reads delimited text from the stream. The caller owns the stream and its fetch, so a failed fetch is
@@ -71,9 +77,9 @@ export class Tool implements ParserInterface {
      */
     async *parseStream(stream: ReadableStream<Uint8Array>, options: ParseStreamOptions): AsyncGenerator<ParsedRecordsChunk, ParseStreamSummary, undefined> {
         const { RecordReader } = await loadRustBindings();
+        const transcoder = await constructUtf8Transcoder(options.encodingId, this.toolConfigs);
         options.abortSignal.throwIfAborted();
         const recordReader = new RecordReader(convertDelimiterToByte(options.valueDelimiterId));
-        const transcoder = constructUtf8Transcoder(options.encodingId);
         const recordsPerChunk = Math.max(1, Math.floor(options.chunkSize ?? DEFAULT_CHUNK_SIZE));
         const reader = stream.getReader();
         // The stream may not be tied to the signal, so an abort cancels the read rather than waiting for the next chunk.
@@ -131,9 +137,10 @@ export class Tool implements ParserInterface {
      */
     async parsePreview(bytes: Uint8Array, options: ParsePreviewOptions): Promise<ParsePreviewResult> {
         const { RecordReader } = await loadRustBindings();
-        return await parseDelimitedPreview(bytes, options, (preview, delimiter): Promise<{ issues: SampleIssue[]; records: ParsedRecord[] }> => {
+        const decoder = await constructTextDecoder(options.encodingId, this.toolConfigs);
+        return await parseDelimitedPreview(bytes, options, decoder, async (preview, delimiter): Promise<{ issues: SampleIssue[]; records: ParsedRecord[] }> => {
+            const transcoder = await constructUtf8Transcoder(preview.encodingId, this.toolConfigs);
             const recordReader = new RecordReader(convertDelimiterToByte(delimiter));
-            const transcoder = constructUtf8Transcoder(preview.encodingId);
             try {
                 const records = unpackRecordBatch(recordReader.pushChunk(transcoder == null ? preview.bytes : transcoder.transcode(preview.bytes)));
                 if (transcoder != null) {
@@ -141,7 +148,7 @@ export class Tool implements ParserInterface {
                     records.push(...unpackRecordBatch(finalBatch));
                 }
                 records.push(...unpackRecordBatch(recordReader.finish()));
-                return Promise.resolve({ issues: [], records });
+                return { issues: [], records };
             } finally {
                 recordReader.free();
             }
@@ -240,9 +247,9 @@ function convertDelimiterToByte(delimiter: ValueDelimiterId): number {
 }
 
 // The Rust reader reads UTF-8. Text in any other encoding is decoded and encoded again as UTF-8 on the way in, so it is
-// read as 'TextDecoder' reads it. UTF-8 is passed straight through, which saves a copy of every chunk.
-function constructUtf8Transcoder(encodingId: string): Utf8Transcoder | undefined {
-    const decoder = new TextDecoder(resolveDecoderId(encodingId));
+// read as the shared decoder reads it. UTF-8 is passed straight through, which saves a copy of every chunk.
+async function constructUtf8Transcoder(encodingId: string, toolConfigs: ToolConfig[]): Promise<Utf8Transcoder | undefined> {
+    const decoder = await constructTextDecoder(encodingId, toolConfigs);
     if (decoder.encoding === 'utf-8') return undefined;
     const encoder = new TextEncoder();
     return {

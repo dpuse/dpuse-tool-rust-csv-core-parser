@@ -3,10 +3,45 @@ import { readFile } from 'node:fs/promises';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 // ── DPUse Framework
-import type { ParseStreamOptions, ParsedRecord, ParseStreamSummary } from '@dpuse/dpuse-shared';
+import { constructTextDecoder } from '@dpuse/dpuse-shared';
+import type { ParseStreamOptions, ParsedRecord, ParseStreamSummary, ToolConfig } from '@dpuse/dpuse-shared';
 
 // ── Local Framework
 import { Tool } from '@/index';
+
+// ── Mocks ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+// The shared decoder runs as it is, except for 'cp850'. The browser cannot read that encoding, so the shared decoder would
+// load the decoder tool from the network. A stand-in decoder is returned instead, in which 0x82 is 'é'.
+vi.mock('@dpuse/dpuse-shared', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@dpuse/dpuse-shared')>();
+    const decode = (input?: Uint8Array): string => Array.from(input ?? [], (byte) => (byte === 0x82 ? 'é' : String.fromCodePoint(byte))).join('');
+    const constructTextDecoder: typeof original.constructTextDecoder = (encodingId, toolConfigs) =>
+        encodingId === 'cp850' ? Promise.resolve({ decode, encoding: 'cp850' }) : original.constructTextDecoder(encodingId, toolConfigs);
+    return { ...original, constructTextDecoder: vi.fn(constructTextDecoder) };
+});
+
+// ── Constants ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+// Only read by 'loadTool', which these tests never reach.
+const TOOL_CONFIGS: ToolConfig[] = [
+    {
+        description: {},
+        firstCreatedAt: null,
+        icon: null,
+        iconDark: null,
+        id: 'dpuse-tool-iconv-lite-decoder',
+        label: {},
+        lastUpdatedAt: null,
+        status: null,
+        statusId: null,
+        typeId: 'tool',
+        vendorAccountURL: null,
+        vendorDocumentationURL: null,
+        vendorHomeURL: null,
+        version: '1.0.0'
+    }
+];
 
 // ── Tests ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -38,14 +73,14 @@ describe('Tool', () => {
     });
 
     it('describes itself', () => {
-        expect(new Tool().config).toEqual({ id: 'rust-csv-core', name: 'Rust CSV Core', version: '0.1.0' });
+        expect(new Tool(TOOL_CONFIGS).config).toEqual({ id: 'rust-csv-core', name: 'Rust CSV Core', version: '0.1.0' });
     });
 
     describe.each(['processWithChunks', 'processWithTransferableStream'] as const)('%s', (methodName) => {
         it('counts the data rows, leaving out the header row', async () => {
             const onProgress = vi.fn();
 
-            const summary = await new Tool()[methodName](createStream('a,b\n1,2\n', '3,4\n5,6\n'), {}, onProgress);
+            const summary = await new Tool(TOOL_CONFIGS)[methodName](createStream('a,b\n1,2\n', '3,4\n5,6\n'), {}, onProgress);
 
             expect(summary.processedRowCount).toBe(3);
             expect(summary.failedRowCount).toBe(0);
@@ -55,19 +90,19 @@ describe('Tool', () => {
         });
 
         it('counts every row when there is no header row, with another delimiter', async () => {
-            const summary = await new Tool()[methodName](createStream('1;2\n3;4\n'), { delimiter: ';', hasHeaders: false });
+            const summary = await new Tool(TOOL_CONFIGS)[methodName](createStream('1;2\n3;4\n'), { delimiter: ';', hasHeaders: false });
 
             expect(summary.processedRowCount).toBe(2);
         });
 
         it('counts a final row with no line ending', async () => {
-            const summary = await new Tool()[methodName](createStream('a,b\n1,2'));
+            const summary = await new Tool(TOOL_CONFIGS)[methodName](createStream('a,b\n1,2'));
 
             expect(summary.processedRowCount).toBe(1);
         });
 
         it('counts a final quoted row with no line ending', async () => {
-            const summary = await new Tool()[methodName](createStream('a,b\n"1","x, y"'));
+            const summary = await new Tool(TOOL_CONFIGS)[methodName](createStream('a,b\n"1","x, y"'));
 
             expect(summary.processedRowCount).toBe(1);
         });
@@ -78,7 +113,7 @@ describe('Tool', () => {
 
         async function parseStream(stream: ReadableStream<Uint8Array>, options: Partial<ParseStreamOptions> = {}): Promise<{ chunks: ParsedRecord[][]; summary: ParseStreamSummary }> {
             const chunks: ParsedRecord[][] = [];
-            const parsing = new Tool().parseStream(stream, { ...parseStreamOptions, ...options });
+            const parsing = new Tool(TOOL_CONFIGS).parseStream(stream, { ...parseStreamOptions, ...options });
             let result = await parsing.next();
             while (result.done !== true) {
                 chunks.push(result.value.records);
@@ -146,6 +181,20 @@ describe('Tool', () => {
             expect(listValues(utf8Chunks)).toEqual([['😀', 'é']]);
         });
 
+        it('reads text in an encoding the browser cannot read through the shared decoder, handing it the tool configs', async () => {
+            const stream = new ReadableStream<Uint8Array>({
+                start(controller): void {
+                    controller.enqueue(new Uint8Array([0x63, 0x61, 0x66, 0x82, 0x3b, 0x31, 0x0a])); // 'café;1' in cp850.
+                    controller.close();
+                }
+            });
+
+            const { chunks } = await parseStream(stream, { encodingId: 'cp850', valueDelimiterId: ';' });
+
+            expect(constructTextDecoder).toHaveBeenLastCalledWith('cp850', TOOL_CONFIGS);
+            expect(listValues(chunks)).toEqual([['café', '1']]);
+        });
+
         it('reads a piece larger than a slice, with a character split between slices', async () => {
             const value = 'é'.repeat(300_000); // 600,000 bytes, so a slice of 1,048,576 bytes ends inside the second record's 'é'.
 
@@ -165,7 +214,7 @@ describe('Tool', () => {
                 controller.enqueue(new TextEncoder().encode('1\n2\n'));
             });
             const stream = new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 });
-            const parsing = new Tool().parseStream(stream, { ...parseStreamOptions, chunkSize: 2 });
+            const parsing = new Tool(TOOL_CONFIGS).parseStream(stream, { ...parseStreamOptions, chunkSize: 2 });
 
             await parsing.next();
             const pullCount = pull.mock.calls.length;
@@ -194,7 +243,7 @@ describe('Tool', () => {
     describe('parsePreview', () => {
         it('finds the delimiter and reads every record, with no issues', async () => {
             const bytes = new TextEncoder().encode('a;b\n1;"2"\n');
-            const result = await new Tool().parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'utf-8', isComplete: true, valueDelimiterIds: [',', ';'] });
+            const result = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'utf-8', isComplete: true, valueDelimiterIds: [',', ';'] });
 
             expect(result.valueDelimiterId).toBe(';');
             expect(result.recordDelimiterId).toBe('\n');
@@ -204,7 +253,14 @@ describe('Tool', () => {
 
         it('reads a preview in another encoding as UTF-8, as parseStream does', async () => {
             const bytes = new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x3b, 0x31, 0x0a]); // 'café;1' in windows-1252.
-            const result = await new Tool().parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'windows-1252', isComplete: true, valueDelimiterIds: [';'] });
+            const result = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'windows-1252', isComplete: true, valueDelimiterIds: [';'] });
+
+            expect(result.parsedRecords).toEqual([['café', '1']]);
+        });
+
+        it('reads a preview in an encoding the browser cannot read through the shared decoder, as parseStream does', async () => {
+            const bytes = new Uint8Array([0x63, 0x61, 0x66, 0x82, 0x3b, 0x31, 0x0a]); // 'café;1' in cp850.
+            const result = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'cp850', isComplete: true, valueDelimiterIds: [';'] });
 
             expect(result.parsedRecords).toEqual([['café', '1']]);
         });
@@ -217,6 +273,6 @@ describe('Tool', () => {
             }
         });
 
-        await expect(new Tool().processWithChunks(failingStream)).rejects.toThrow('Failed to process CSV chunks.');
+        await expect(new Tool(TOOL_CONFIGS).processWithChunks(failingStream)).rejects.toThrow('Failed to process CSV chunks.');
     });
 });
