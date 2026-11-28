@@ -30,7 +30,7 @@ function listValues(chunks: ParsedRecord[][]): ParsedRecord[] {
 
 describe('Tool', () => {
     beforeAll(async () => {
-        const wasmBytes = await readFile(WASM_URL); // eslint-disable-line security/detect-non-literal-fs-filename -- A fixed path inside this repository.
+        const wasmBytes = await readFile(WASM_URL);
         vi.stubGlobal(
             'fetch',
             vi.fn(() => Promise.resolve(new Response(wasmBytes, { headers: { 'Content-Type': 'application/wasm' } })))

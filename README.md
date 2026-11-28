@@ -3,9 +3,11 @@
 <!-- OPENING_START -->
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![CI](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/actions/workflows/ci.yml/badge.svg)](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/actions/workflows/codeql.yml/badge.svg)](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/security/code-scanning)
+![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fdpuse%2Fdpuse-tool-rust-csv-core-parser%2Fmain%2Fcode-health-reports%2Fvitest%2Fbadge.json)
 [![DPUse version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.dpuse.app%2Fconfigs%2Fdpuse-tool-rust-csv-core-parser&query=%24.data.version&prefix=v&label=DPUse&color=blue)](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/releases/latest)
 [![npm version](https://img.shields.io/npm/v/@dpuse/dpuse-tool-rust-csv-core-parser?label=npm)](https://www.npmjs.com/package/@dpuse/dpuse-tool-rust-csv-core-parser)
-[![CI](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/actions/workflows/ci.yml/badge.svg)](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/actions/workflows/ci.yml)
 
 CSV parser tool with Rust/WASM core for high-performance streaming
 
@@ -13,15 +15,15 @@ CSV parser tool with Rust/WASM core for high-performance streaming
 
 ## About DPUse
 
-[DPUse](https://www.dpuse.app) (Data Positioning & Use) is an in-browser application that positions your data for use through three core activities: sourcing, contextualising, and publishing.
+DPUse (Data Positioning & Use) is a browser-based app that helps you prepare your data for use in two main steps: Sourcing and Contextualising. Once your data is contextualised, Presentations and Cookbooks give you two ways to put it to use.
 
-**Sourcing** uses a library of [Connectors](https://www.dpuse.app/connectors) to establish [Connections](https://www.dpuse.app) to applications, databases, file stores, and curated datasets; these connections are subsequently used to configure structured [Data Views](https://www.dpuse.app) from the underlying sources.
+**Sourcing** uses Connectors to link to applications, databases, file stores, and curated datasets. These Connections help you set up tabular Data Views from your sources.
 
-**Contextualising** extracts chronological events from those [Data Views](https://www.dpuse.app) and maps them into comprehensive [Context Models](https://www.dpuse.app). This gives the DPUse Engine the structural framework needed to generate deterministic transactions, facts, or observations.
+**Contextualising** maps events from your Data Views to detailed Context Models. These models give the DPUse Engine the structure it needs to create clear transactions, facts, or observations.
 
-**Publishing** uses a library of [Presenters](https://www.dpuse.app) to render standard [Presentations](https://www.dpuse.app) immediately using the contextualised data; additionally, [Cookbooks](https://www.dpuse.app) of [Recipes](https://www.dpuse.app) let you build Data Apps using your preferred tools.
+**Presentations** use ready-made Presenters to show your contextualised data in a meaningful way as soon as it's ready.
 
-In addition, DPUse provides [Tools](https://www.dpuse.app) used by the application, and you can use them to construct connectors and presenters.
+**Cookbooks** of Recipes guide you in building Data Apps, and additional Presenters, with your contextualised data using your preferred tools.
 
 ## Introduction
 
@@ -51,6 +53,8 @@ This [package](https://www.npmjs.com/package/@dpuse/dpuse-tool-rust-csv-core-par
 npm install @dpuse/dpuse-tool-rust-csv-core-parser
 ```
 
+_Requires [Node.js](https://nodejs.org/) 24 or later, [npm](https://www.npmjs.com/) 12 or later._
+
 To work on the source instead, clone this repository.
 
 ```bash
@@ -59,9 +63,17 @@ cd dpuse-tool-rust-csv-core-parser
 npm install
 ```
 
-_Requires [Node.js](https://nodejs.org/) 24 or later, [npm](https://www.npmjs.com/) 12 or later, and [TypeScript](https://www.typescriptlang.org/) 6.0.3 or later._
+_Working on the source also requires [TypeScript](https://www.typescriptlang.org/) 6.0.3 or a later 6.0 release. Later versions, including TypeScript 7, are not supported yet._
 
 This repository is managed using the common set of actions provided by [@dpuse/dpuse-development](https://github.com/dpuse/dpuse-development). See the `scripts` block in [package.json](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/blob/main/package.json) for details.
+
+### Release Status
+
+DPUse is a new product, and this package is a release candidate: complete and in use across DPUse, but not yet at its first stable release.
+
+The last number of the version increases with every push to GitHub, whether or not that push is released, so the versions of consecutive releases can skip numbers, for example from 1.1.120 to 1.1.124. Until the first stable release, any release may include changes that need updates in the projects that use it, so depend on an exact version to avoid unexpected changes. Once stable, versions will follow [Semantic Versioning](https://semver.org): breaking changes in the first number, new features in the second and fixes in the last.
+
+Every release is listed on the [Releases](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/releases) page.
 
 <!-- USAGE_END -->
 
@@ -128,11 +140,11 @@ dpuse-tool-rust-csv-core-parser/
 
 ## Dependency Licenses
 
-License data is updated each time `npm run document` is run, using [license-checker](https://github.com/RSeidelsohn/license-checker-rseidelsohn) and [cargo tree](https://doc.rust-lang.org/cargo/commands/cargo-tree.html). The following table lists every package whose code, styles or assets are included in this project's build, as recorded by the build itself. Modules loaded at run time are not included; each documents its own. It also lists every Rust crate compiled into its WebAssembly, as resolved by Cargo; macros and other crates used only while compiling put none of their code in it, so are left out. These dependencies have been checked and confirmed to use MIT or Unicode-3.0, all of which allow commercial use. All are used unmodified, so any licence conditions that apply only to modified versions are not triggered. Developers cloning this repository should independently verify development dependencies.
+License data is updated each time `npm run document` is run, using [CycloneDX](https://github.com/CycloneDX/cyclonedx-node-npm) and [cargo tree](https://doc.rust-lang.org/cargo/commands/cargo-tree.html). The following table lists every package whose code, styles or assets are included in this project's build, as recorded by the build itself. Modules loaded at run time are not included; each documents its own. It also lists every Rust crate compiled into its WebAssembly, as resolved by Cargo; macros and other crates used only while compiling put none of their code in it, so are left out. These dependencies have been checked and confirmed to use MIT or Unicode-3.0, all of which allow commercial use. All are used as published. Where the build has to adjust a dependency so it can be bundled, the adjustment only affects how its files are located and loaded, never what the code does. Developers cloning this repository should independently verify development dependencies.
 
 | Type       | Dependency                                                                                      | Version | License(s)                          | Document                                                                                                                                                                                                               |
 | :--------- | :---------------------------------------------------------------------------------------------- | :-----: | :---------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| JavaScript | [@dpuse/dpuse-shared](https://github.com/dpuse/dpuse-shared)                                    | 1.0.233 | MIT                                 | [LICENSE](licenses/downloads/@dpuse/dpuse-shared@1.0.233-LICENSE.txt)                                                                                                                                                  |
+| JavaScript | [@dpuse/dpuse-shared](https://github.com/dpuse/dpuse-shared)                                    | 1.0.257 | MIT                                 | [LICENSE](licenses/downloads/@dpuse/dpuse-shared@1.0.257-LICENSE.txt)                                                                                                                                                  |
 | JavaScript | [valibot](https://github.com/open-circle/valibot)                                               |  1.5.0  | MIT                                 | [LICENSE](licenses/downloads/valibot@1.5.0-LICENSE.txt)                                                                                                                                                                |
 | Rust       | [cfg-if](https://github.com/rust-lang/cfg-if)                                                   |  1.0.4  | MIT OR Apache-2.0                   | [LICENSE-APACHE](licenses/downloads/cfg-if@1.0.4-LICENSE-APACHE) [LICENSE-MIT](licenses/downloads/cfg-if@1.0.4-LICENSE-MIT)                                                                                            |
 | Rust       | [console_error_panic_hook](https://github.com/rustwasm/console_error_panic_hook)                |  0.1.7  | Apache-2.0/MIT                      | [LICENSE-APACHE](licenses/downloads/console_error_panic_hook@0.1.7-LICENSE-APACHE) [LICENSE-MIT](licenses/downloads/console_error_panic_hook@0.1.7-LICENSE-MIT)                                                        |
@@ -166,7 +178,7 @@ The dependency tree below shows how each package in the table above is reached �
 
 #### JavaScript
 
-- **[@dpuse/dpuse-shared](https://github.com/dpuse/dpuse-shared)** 1.0.233 — this month: 2026-11-16
+- **[@dpuse/dpuse-shared](https://github.com/dpuse/dpuse-shared)** 1.0.257 — this month: 2026-11-28
     - **[valibot](https://github.com/open-circle/valibot)** 1.5.0 — 2 mths ago: 2026-09-09
 
 #### Rust
@@ -174,12 +186,12 @@ The dependency tree below shows how each package in the table above is reached �
 - **dpuse-tool-rust-csv-core-parser** 0.1.0 — this project's Rust code, compiled into its WebAssembly
     - **[console_error_panic_hook](https://github.com/rustwasm/console_error_panic_hook)** 0.1.7 — 61 mths ago: 2021-10-11 ⚠️
         - **[cfg-if](https://github.com/rust-lang/cfg-if)** 1.0.4 — 13 mths ago: 2025-10-15 ⚠️ → latest: 1.0.5 — 2 mths ago: 2026-09-16 ❗
-        - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
+        - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
             - **[cfg-if](https://github.com/rust-lang/cfg-if)** 1.0.4 — 13 mths ago: 2025-10-15 ⚠️ → latest: 1.0.5 — 2 mths ago: 2026-09-16 ❗
             - **[once_cell](https://github.com/matklad/once_cell)** 1.21.4 — 8 mths ago: 2026-03-12 ⚠️
-            - **[wasm-bindgen-shared](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared)** 0.2.114 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
+            - **[wasm-bindgen-shared](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared)** 0.2.114 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
                 - **[unicode-ident](https://github.com/dtolnay/unicode-ident)** 1.0.24 — 9 mths ago: 2026-02-16 ⚠️ → latest: 1.0.27 — 1 mth ago: 2026-10-12 ❗
-    - **[csv-core](https://github.com/BurntSushi/rust-csv)** 0.1.13 — 12 mths ago: 2025-10-17 ⚠️
+    - **[csv-core](https://github.com/BurntSushi/rust-csv)** 0.1.13 — 13 mths ago: 2025-10-17 ⚠️
         - **[memchr](https://github.com/BurntSushi/memchr)** 2.8.0 — 9 mths ago: 2026-02-06 ⚠️ → latest: 2.8.3 — 4 mths ago: 2026-07-08 ❗
     - **[futures](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
         - **[futures-channel](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
@@ -196,36 +208,36 @@ The dependency tree below shows how each package in the table above is reached �
                 - **[futures-sink](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
                 - **[futures-task](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
                 - **[memchr](https://github.com/BurntSushi/memchr)** 2.8.0 — 9 mths ago: 2026-02-06 ⚠️ → latest: 2.8.3 — 4 mths ago: 2026-07-08 ❗
-                - **[pin-project-lite](https://github.com/taiki-e/pin-project-lite)** 0.2.17 — 8 mths ago: 2026-02-27 ⚠️
+                - **[pin-project-lite](https://github.com/taiki-e/pin-project-lite)** 0.2.17 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.2.18 — this month: 2026-11-19 ❗
                 - **[slab](https://github.com/tokio-rs/slab)** 0.4.12 — 9 mths ago: 2026-01-31 ⚠️
         - **[futures-io](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
         - **[futures-sink](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
         - **[futures-task](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
         - **[futures-util](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
-    - **[js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys)** 0.3.91 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.3.107 — this month: 2026-10-30 ❗
+    - **[js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys)** 0.3.91 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.3.107 — this month: 2026-10-30 ❗
         - **[once_cell](https://github.com/matklad/once_cell)** 1.21.4 — 8 mths ago: 2026-03-12 ⚠️
-        - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
-    - **[serde](https://github.com/serde-rs/serde)** 1.0.228 — 13 mths ago: 2025-09-27 ⚠️ → latest: 1.0.229 — 3 mths ago: 2026-07-18 ❗
-        - **[serde_core](https://github.com/serde-rs/serde)** 1.0.228 — 13 mths ago: 2025-09-27 ⚠️ → latest: 1.0.229 — 3 mths ago: 2026-07-18 ❗
-    - **[serde-wasm-bindgen](https://github.com/RReverser/serde-wasm-bindgen)** 0.6.5 — 32 mths ago: 2024-02-27 ⚠️
-        - **[js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys)** 0.3.91 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.3.107 — this month: 2026-10-30 ❗
-        - **[serde](https://github.com/serde-rs/serde)** 1.0.228 — 13 mths ago: 2025-09-27 ⚠️ → latest: 1.0.229 — 3 mths ago: 2026-07-18 ❗
-        - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
-    - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
-    - **[wasm-bindgen-futures](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures)** 0.4.64 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.4.80 — this month: 2026-10-30 ❗
+        - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
+    - **[serde](https://github.com/serde-rs/serde)** 1.0.228 — 14 mths ago: 2025-09-27 ⚠️ → latest: 1.0.229 — 4 mths ago: 2026-07-18 ❗
+        - **[serde_core](https://github.com/serde-rs/serde)** 1.0.228 — 14 mths ago: 2025-09-27 ⚠️ → latest: 1.0.229 — 4 mths ago: 2026-07-18 ❗
+    - **[serde-wasm-bindgen](https://github.com/RReverser/serde-wasm-bindgen)** 0.6.5 — 33 mths ago: 2024-02-27 ⚠️
+        - **[js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys)** 0.3.91 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.3.107 — this month: 2026-10-30 ❗
+        - **[serde](https://github.com/serde-rs/serde)** 1.0.228 — 14 mths ago: 2025-09-27 ⚠️ → latest: 1.0.229 — 4 mths ago: 2026-07-18 ❗
+        - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
+    - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
+    - **[wasm-bindgen-futures](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures)** 0.4.64 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.4.80 — this month: 2026-10-30 ❗
         - **[cfg-if](https://github.com/rust-lang/cfg-if)** 1.0.4 — 13 mths ago: 2025-10-15 ⚠️ → latest: 1.0.5 — 2 mths ago: 2026-09-16 ❗
         - **[futures-util](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
-        - **[js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys)** 0.3.91 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.3.107 — this month: 2026-10-30 ❗
+        - **[js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys)** 0.3.91 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.3.107 — this month: 2026-10-30 ❗
         - **[once_cell](https://github.com/matklad/once_cell)** 1.21.4 — 8 mths ago: 2026-03-12 ⚠️
-        - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
-    - **[wasm-streams](https://github.com/MattiasBuelens/wasm-streams/)** 0.4.2 — 24 mths ago: 2024-10-25 ⚠️ → latest: 0.7.1 — this month: 2026-11-08 ❗
+        - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
+    - **[wasm-streams](https://github.com/MattiasBuelens/wasm-streams/)** 0.4.2 — 25 mths ago: 2024-10-25 ⚠️ → latest: 0.7.1 — this month: 2026-11-08 ❗
         - **[futures-util](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
-        - **[js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys)** 0.3.91 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.3.107 — this month: 2026-10-30 ❗
-        - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
-        - **[wasm-bindgen-futures](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures)** 0.4.64 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.4.80 — this month: 2026-10-30 ❗
-        - **[web-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys)** 0.3.91 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.3.107 — this month: 2026-10-30 ❗
-            - **[js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys)** 0.3.91 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.3.107 — this month: 2026-10-30 ❗
-            - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 8 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
+        - **[js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys)** 0.3.91 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.3.107 — this month: 2026-10-30 ❗
+        - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
+        - **[wasm-bindgen-futures](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures)** 0.4.64 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.4.80 — this month: 2026-10-30 ❗
+        - **[web-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys)** 0.3.91 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.3.107 — this month: 2026-10-30 ❗
+            - **[js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys)** 0.3.91 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.3.107 — this month: 2026-10-30 ❗
+            - **[wasm-bindgen](https://github.com/wasm-bindgen/wasm-bindgen)** 0.2.114 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.2.130 — this month: 2026-10-30 ❗
 
 <!-- DEPENDENCY_LICENSES_END -->
 
@@ -239,13 +251,14 @@ _Note: Sonda's Vite reports currently exclude CSS files, since Vite does not gen
 
 | Chunk/Module/File                                                     | Composition                                                                                    |
 | :-------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------- |
-| **dist/dpuse_tool_rust_csv_core_parser-DaimQRjK.js**                  | 148.2&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;59.3&nbsp;kB&nbsp;·&nbsp;82.4%&nbsp;of&nbsp;the&nbsp;build |
+| **All 2 files**                                                       | 179.7&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;66.2&nbsp;kB                                               |
+| **dist/dpuse_tool_rust_csv_core_parser-KCKkMf6v.js**                  | 148.1&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;59.3&nbsp;kB&nbsp;·&nbsp;82.4%&nbsp;of&nbsp;the&nbsp;build |
 | &nbsp;&nbsp;&nbsp;&nbsp;(Rust WebAssembly as base64, 98.5 kB binary)  | `██████████████████░░`&nbsp;88.7%&nbsp;·&nbsp;131.4&nbsp;kB                                    |
 | &nbsp;&nbsp;&nbsp;&nbsp;wasm → ….js                                   | `██░░░░░░░░░░░░░░░░░░`&nbsp;10.4%&nbsp;·&nbsp;15.4&nbsp;kB                                     |
 | &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `░░░░░░░░░░░░░░░░░░░░`&nbsp;0.9%&nbsp;·&nbsp;1.4&nbsp;kB                                       |
-| **dist/dpuse-tool-rust-csv-core-parser.es.js**                        | 31.6&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;6.9&nbsp;kB&nbsp;·&nbsp;17.6%&nbsp;of&nbsp;the&nbsp;build   |
+| **dist/dpuse-tool-rust-csv-core-parser.es.js**                        | 31.5&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;6.9&nbsp;kB&nbsp;·&nbsp;17.6%&nbsp;of&nbsp;the&nbsp;build   |
 | &nbsp;&nbsp;&nbsp;&nbsp;@dpuse/dpuse-shared → dist/dpuse-shared.es.js | `████████████████░░░░`&nbsp;78.0%&nbsp;·&nbsp;24.6&nbsp;kB                                     |
-| &nbsp;&nbsp;&nbsp;&nbsp;src → index.ts                                | `██░░░░░░░░░░░░░░░░░░`&nbsp;11.8%&nbsp;·&nbsp;3.7&nbsp;kB                                      |
+| &nbsp;&nbsp;&nbsp;&nbsp;src → index.ts                                | `██░░░░░░░░░░░░░░░░░░`&nbsp;11.9%&nbsp;·&nbsp;3.7&nbsp;kB                                      |
 | &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `██░░░░░░░░░░░░░░░░░░`&nbsp;10.1%&nbsp;·&nbsp;3.2&nbsp;kB                                      |
 
 Bars show each row's share of its output file.
@@ -264,36 +277,35 @@ This section is updated each time `npm run document` is run. Settings come from 
 
 ### Testing
 
-| Check                | Status | What it does                                                                                                                                                                                                                                                                                                              |
-| :------------------- | :----- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Unit tests           | ✅ On  | [Vitest](https://vitest.dev) runs the unit tests. Part of the [CI workflow](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/actions/workflows/ci.yml) on every push and pull request to `main`.                                                                                                                  |
-| Property-based tests | ❌ Off | [fast-check](https://fast-check.dev) runs many random inputs per test to find edge cases, alongside the unit tests.                                                                                                                                                                                                       |
-| Test coverage        | ✅ On  | ![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fdpuse%2Fdpuse-tool-rust-csv-core-parser%2Fmain%2Fcode-health-reports%2Fvitest%2Fbadge.json) [Vitest's V8 coverage](https://vitest.dev/guide/coverage) measures the share of source lines the unit tests run. The target is 80%. |
+| Check                | Status | What it does                                                                                                                                                                                             |
+| :------------------- | :----- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unit tests           | ✅ On  | [Vitest](https://vitest.dev) runs the unit tests. Part of the [CI workflow](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/actions/workflows/ci.yml) on every push and pull request to `main`. |
+| Property-based tests | ❌ Off | [fast-check](https://fast-check.dev) runs many random inputs per test to find edge cases, alongside the unit tests.                                                                                      |
+| Test coverage        | ✅ On  | [Vitest's V8 coverage](https://vitest.dev/guide/coverage) measures the share of source lines the unit tests run.                                                                                         |
 
 ### Code Quality
 
-| Check         | Status | What it does                                                                                                                                                                                                                       |
-| :------------ | :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Code analysis | ❌ Off | [SonarCloud](https://sonarcloud.io) checks every push for bugs, code smells and vulnerabilities.                                                                                                                                   |
-| Linting       | ✅ On  | [ESLint](https://eslint.org) checks the code for errors and style problems. Part of the [CI workflow](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/actions/workflows/ci.yml) on every push and pull request to `main`. |
+| Check         | Status | What it does                                                                                                                                                                                                                                                                                                                     |
+| :------------ | :----- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linting       | ✅ On  | [ESLint](https://eslint.org) checks the code for errors and style problems, and the [TypeScript](https://www.typescriptlang.org/) compiler type-checks the whole project. Part of the [CI workflow](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/actions/workflows/ci.yml) on every push and pull request to `main`. |
+| Code analysis | ❌ Off | [SonarCloud](https://sonarcloud.io) checks every push for bugs, code smells and vulnerabilities.                                                                                                                                                                                                                                 |
 
 ### Security Analysis
 
-| Check           | Status | What it does                                                                                                                                                                                                                                                                                                                                                                                                      |
-| :-------------- | :----- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Push protection | ✅ On  | [GitHub push protection](https://docs.github.com/en/code-security/secret-scanning/push-protection-for-repositories-and-organizations) blocks pushes that contain credentials.                                                                                                                                                                                                                                     |
-| Static analysis | ✅ On  | [![CodeQL](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/actions/workflows/codeql.yml/badge.svg)](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/security/code-scanning) [CodeQL](https://codeql.github.com) scans GitHub Actions and JavaScript/TypeScript and Rust for security vulnerabilities, using the extended security queries, on every push and pull request to `main` and weekly. |
-| Secret scanning | ✅ On  | [GitHub secret scanning](https://docs.github.com/en/code-security/secret-scanning) detects credentials, such as API keys and tokens, committed to the repository.                                                                                                                                                                                                                                                 |
+| Check           | Status | What it does                                                                                                                                                                                                               |
+| :-------------- | :----- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Push protection | ✅ On  | [GitHub push protection](https://docs.github.com/en/code-security/secret-scanning/push-protection-for-repositories-and-organizations) blocks pushes that contain credentials.                                              |
+| Static analysis | ✅ On  | [GitHub CodeQL](https://codeql.github.com) scans GitHub Actions and JavaScript/TypeScript and Rust for security vulnerabilities, using the extended security queries, on every push and pull request to `main` and weekly. |
+| Secret scanning | ✅ On  | [GitHub secret scanning](https://docs.github.com/en/code-security/secret-scanning) detects credentials, such as API keys and tokens, committed to the repository.                                                          |
 
 ### Dependencies
 
 | Check               | Status | What it does                                                                                                                                                                                                                                                                                                                           |
 | :------------------ | :----- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Vulnerability audit | ✅ On  | [npm audit](https://docs.npmjs.com/cli/commands/npm-audit) fails when a shipped dependency has any known vulnerability, or a development dependency has a high or critical one. Part of the [CI workflow](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/actions/workflows/ci.yml) on every push and pull request to `main`. |
-| Supply chain risk   | ✅ On  | [Socket](https://socket.dev) flags malicious packages, typosquatting and suspicious behaviour that may not yet have a CVE.                                                                                                                                                                                                             |
-| Security alerts     | ✅ On  | [Dependabot](https://docs.github.com/en/code-security/dependabot) alerts when a dependency has a known vulnerability, using the GitHub Advisory Database.                                                                                                                                                                              |
-| Security updates    | ❌ Off | [Dependabot](https://docs.github.com/en/code-security/dependabot) opens pull requests that update vulnerable dependencies. These are handled manually.                                                                                                                                                                                 |
-| Version updates     | ❌ Off | [Dependabot](https://docs.github.com/en/code-security/dependabot) opens pull requests for new dependency versions. These are handled manually.                                                                                                                                                                                         |
+| Supply chain risk   | ✅ On  | [Socket.dev](https://socket.dev) flags malicious packages, typosquatting and suspicious behaviour that may not yet have a CVE.                                                                                                                                                                                                         |
+| Security alerts     | ✅ On  | [GitHub Dependabot](https://docs.github.com/en/code-security/dependabot) alerts when a dependency has a known vulnerability, using the GitHub Advisory Database.                                                                                                                                                                       |
+| Dependency updates  | ❌ Off | [GitHub Dependabot](https://docs.github.com/en/code-security/dependabot) can open pull requests for new and vulnerable dependency versions. Dependencies are updated by hand with `npm run check` instead.                                                                                                                             |
 
 ### OpenSSF 🚧
 
@@ -311,7 +323,7 @@ Please do not open public GitHub issues for security vulnerabilities. Use [GitHu
 
 ## Contributing
 
-This repository is maintained solely by its owner and does not, at present, accept external contributions into the canonical repo. Its source is published openly under the MIT License — every DPUse project is fully open source except DPUse Engine, which remains closed and proprietary.
+This repository is maintained solely by its owner and does not, at present, accept external contributions.
 
 For security vulnerabilities, see [Reporting Vulnerabilities](#reporting-vulnerabilities). For bugs, inconsistencies, or other feedback, [open a GitHub issue](https://github.com/dpuse/dpuse-tool-rust-csv-core-parser/issues) — feedback is read, but responses and fixes are at the maintainer's discretion.
 
