@@ -229,7 +229,7 @@ describe('Tool', () => {
                     lineNumber: 2,
                     message: 'A quote opens in the middle of a value.',
                     recordNumber: 2,
-                    severityId: 'error',
+                    severityId: 'warning',
                     value: '5'
                 }
             ]);
@@ -251,7 +251,7 @@ describe('Tool', () => {
             const { chunks, summary } = await parseStream(createStream('a,b\n1,"x\n2,ok\n'));
 
             expect(listValues(chunks)).toEqual([['a', 'b']]);
-            expect(summary.issues).toEqual([expect.objectContaining({ endLineNumber: 4, id: 'CSV_QUOTE_NOT_CLOSED', lineNumber: 2 })]);
+            expect(summary.issues).toEqual([expect.objectContaining({ endLineNumber: 4, id: 'CSV_QUOTE_NOT_CLOSED', lineNumber: 2, severityId: 'error' })]); // Nothing after it is read, so it is an error.
             expect(summary.recordCount).toBe(1);
         });
 

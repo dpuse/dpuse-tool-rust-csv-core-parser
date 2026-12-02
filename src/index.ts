@@ -279,7 +279,8 @@ async function constructUtf8Transcoder(encodingId: string, toolConfigs: ToolConf
 }
 
 // The issues the reader kept, each with the wording csv-parse gives the same problem, because the app shows its own
-// text only for the ids it knows.
+// text only for the ids it knows. A record left out is a warning, because the records after it are still read. A quote
+// never closed is an error, because it takes in the rest of the text, so nothing after it is read.
 function takeIssues(recordReader: RustModule.RecordReader): SampleIssue[] {
     const recordIssues = recordReader.takeIssues() as RecordIssue[];
     return recordIssues.map(({ endLineNumber, fieldNumber, id, lineNumber, recordNumber, value }) => ({
@@ -289,7 +290,7 @@ function takeIssues(recordReader: RustModule.RecordReader): SampleIssue[] {
         lineNumber,
         message: ISSUE_MESSAGES[id],
         recordNumber,
-        severityId: 'error',
+        severityId: id === 'CSV_QUOTE_NOT_CLOSED' ? 'error' : 'warning',
         value
     }));
 }

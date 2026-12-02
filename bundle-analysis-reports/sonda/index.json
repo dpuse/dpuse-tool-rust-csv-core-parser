@@ -1,7 +1,7 @@
 {
   "metadata": {
     "version": "0.14.0",
-    "generatedAt": "2026-12-02T12:43:18.975Z",
+    "generatedAt": "2026-12-02T13:29:38.733Z",
     "integration": "vite",
     "sources": false,
     "gzip": true,
@@ -48,8 +48,8 @@
       "kind": "asset",
       "name": "dist/dpuse-tool-rust-csv-core-parser.es.js",
       "type": "script",
-      "uncompressed": 34057,
-      "gzip": 7743,
+      "uncompressed": 34100,
+      "gzip": 7758,
       "brotli": 0
     },
     {
@@ -65,7 +65,7 @@
       "type": "script",
       "format": "esm",
       "uncompressed": 26087,
-      "gzip": 5653,
+      "gzip": 5650,
       "brotli": 0,
       "parent": "dist/dpuse-tool-rust-csv-core-parser.es.js"
     },
@@ -91,15 +91,15 @@
       "name": "src/index.ts",
       "type": "script",
       "format": "esm",
-      "uncompressed": 8798
+      "uncompressed": 8842
     },
     {
       "kind": "chunk",
       "name": "src/index.ts",
       "type": "script",
       "format": "esm",
-      "uncompressed": 4582,
-      "gzip": 1850,
+      "uncompressed": 4625,
+      "gzip": 1868,
       "brotli": 0,
       "parent": "dist/dpuse-tool-rust-csv-core-parser.es.js"
     }
