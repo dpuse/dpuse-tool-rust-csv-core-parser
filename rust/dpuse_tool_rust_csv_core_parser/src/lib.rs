@@ -210,13 +210,39 @@ impl RecordBatch {
     }
 }
 
+/// A record the reader could not read, so it was left out. `id` is the code csv-parse gives the same problem, so the
+/// app words it the same way whichever parser found it.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordIssue {
+    id: &'static str,
+    line_number: u32, // The record's first line, counting from 1.
+    end_line_number: Option<u32>, // The line the problem is on, when it is past the record's first.
+    field_number: u32, // The value's position in its record, counting from 1.
+    record_number: u32, // Counting from 1, with the header and the records left out before it included.
+    value: Option<String>, // The value or character at fault, shortened when long.
+}
+
+/// Where the reader is in the quotes of the value being read. `csv-core` reads any text without complaint, so the
+/// quotes are followed here as well, to find the values csv-parse would refuse.
+#[derive(Clone, Copy, PartialEq)]
+enum QuoteState {
+    Unquoted,  // No quote opened the value, so a quote inside it is a problem.
+    Opening,   // The value's first byte, a quote, is next.
+    Quoted,    // Inside the quotes.
+    QuoteSeen, // A quote inside the quotes: the closing one, or the first of an escaped pair.
+    Settled,   // The quotes closed, or a problem was reported, so nothing more is checked in this value.
+}
+
 /// Reads delimited text a chunk at a time and returns every record, the header included, as csv-parse does with the
 /// options `dpuse-tool-adaltas-csv-parser` pins. `csv-core` skips blank lines and does not say whether a value was
 /// quoted, so fields are read one at a time: a blank line becomes a record of one empty value, and a value is quoted
-/// when its first character is the quote.
+/// when its first character is the quote. A record with a malformed value is left out and reported as an issue, as
+/// csv-parse does when told to skip records with errors, so one bad record does not spoil the read.
 #[wasm_bindgen]
 pub struct RecordReader {
     reader: Reader,
+    delimiter: u8,
     field_output: Vec<u8>, // Working storage `csv-core` writes each part of a field into.
     field_bytes: Vec<u8>, // The field being read, which can span chunks.
     is_bom_checked: bool,
@@ -237,10 +263,19 @@ pub struct RecordReader {
     complete_batch_text_byte_length: usize, // Where the last complete record ends in the batch. A batch holds only
     complete_batch_text_length: u32, // complete records, so the values of one still being read wait for the next.
     complete_batch_value_count: usize,
+    quote_state: QuoteState,
+    record_start_line_count: u32, // `line_count` where the record being read started.
+    is_record_bad: bool, // A value of the record being read is malformed, so the record is left out when it ends.
+    bad_record_count: u32,
+    issues: Vec<RecordIssue>, // The first `MAX_KEPT_ISSUE_COUNT`. `bad_record_count` counts every one.
+    replacement_character_count: u32,
 }
 
 const BYTE_ORDER_MARK: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const QUOTE: u8 = b'"';
+const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
+const MAX_KEPT_ISSUE_COUNT: usize = 100; // As dpuse-shared's 'MAX_KEPT_ISSUE_COUNT'.
+const MAX_ISSUE_VALUE_LENGTH: usize = 50; // As 'dpuse-tool-adaltas-csv-parser' cuts a value shown with an issue, so both parsers show the same.
 
 #[wasm_bindgen]
 impl RecordReader {
@@ -248,6 +283,7 @@ impl RecordReader {
     pub fn new(delimiter: u8) -> RecordReader {
         RecordReader {
             reader: ReaderBuilder::new().delimiter(delimiter).quote(QUOTE).build(),
+            delimiter,
             field_output: vec![0; 1024],
             field_bytes: Vec::new(),
             is_bom_checked: false,
@@ -268,6 +304,12 @@ impl RecordReader {
             complete_batch_text_byte_length: 0,
             complete_batch_text_length: 0,
             complete_batch_value_count: 0,
+            quote_state: QuoteState::Unquoted,
+            record_start_line_count: 0,
+            is_record_bad: false,
+            bad_record_count: 0,
+            issues: Vec::new(),
+            replacement_character_count: 0,
         }
     }
 
@@ -285,9 +327,17 @@ impl RecordReader {
         self.take_batch()
     }
 
-    pub fn finish(&mut self) -> RecordBatch {
+    /// Ends the read. A quote still open is a problem only when the text is the whole item: a preview cut short stops
+    /// part way through a value. Either way the record it is in was not read to its end, so it is left out.
+    pub fn finish(&mut self, is_complete: bool) -> RecordBatch {
         if !self.is_bom_checked {
             self.read_leading_bytes();
+        }
+        if self.quote_state == QuoteState::Quoted {
+            if is_complete {
+                self.report_issue("CSV_QUOTE_NOT_CLOSED", None, &[]);
+            }
+            self.is_record_bad = true;
         }
         self.read(&[], true);
         if self.previous_line_byte != 0 {
@@ -321,6 +371,24 @@ impl RecordReader {
     pub fn record_count(&self) -> u32 {
         self.record_count
     }
+
+    /// Records left out because a value in them is malformed.
+    #[wasm_bindgen(getter, js_name = issueCount)]
+    pub fn issue_count(&self) -> u32 {
+        self.bad_record_count
+    }
+
+    /// The characters decoding put in place of bytes that are not text, in the values read.
+    #[wasm_bindgen(getter, js_name = replacementCharacterCount)]
+    pub fn replacement_character_count(&self) -> u32 {
+        self.replacement_character_count
+    }
+
+    /// The issues kept, moved out, so they can be taken only once.
+    #[wasm_bindgen(js_name = takeIssues)]
+    pub fn take_issues(&mut self) -> Result<JsValue, JsValue> {
+        to_value(&core::mem::take(&mut self.issues)).map_err(|error| JsValue::from_str(&error.to_string()))
+    }
 }
 
 impl RecordReader {
@@ -332,8 +400,9 @@ impl RecordReader {
         self.read(&leading_bytes[start..], false);
     }
 
+    // Lines are counted as the bytes are read into values, not a chunk at a time, so `line_count` is the line the reader
+    // is on when it finds a problem.
     fn read(&mut self, input: &[u8], is_final: bool) {
-        self.count_lines(input);
         let mut offset = 0;
         loop {
             if self.is_at_record_start {
@@ -341,6 +410,10 @@ impl RecordReader {
             }
             if self.is_at_field_start && offset < input.len() {
                 self.is_field_quoted = input[offset] == QUOTE;
+                self.quote_state = if self.is_field_quoted { QuoteState::Opening } else { QuoteState::Unquoted };
+                if self.is_at_record_start {
+                    self.record_start_line_count = self.line_count;
+                }
                 self.is_at_field_start = false;
                 self.is_at_record_start = false;
             }
@@ -354,6 +427,23 @@ impl RecordReader {
                 self.previous_byte = rest[read_count - 1];
             }
             offset += read_count;
+            let read_bytes = &rest[..read_count];
+            // A value no quote opened is the usual case, so it is searched for a quote here, without a call.
+            let needs_quote_check = match self.quote_state {
+                QuoteState::Settled => false,
+                QuoteState::Unquoted => read_bytes.iter().any(|&byte| byte == QUOTE),
+                _ => true,
+            };
+            if needs_quote_check {
+                self.check_quotes(read_bytes);
+            }
+            if self.is_field_quoted || read_count <= 2 {
+                self.count_lines(read_bytes);
+            } else {
+                // A value no quote opened ends at its first line ending, so only its last two bytes can be one.
+                self.previous_line_byte = read_bytes[read_count - 3];
+                self.count_lines(&read_bytes[read_count - 2..]);
+            }
             self.field_bytes.extend_from_slice(&self.field_output[..written_count]);
             match result {
                 ReadFieldResult::InputEmpty => break,
@@ -400,22 +490,122 @@ impl RecordReader {
             self.previous_byte = byte;
             skipped_count += 1;
         }
+        self.count_lines(&input[..skipped_count]);
         skipped_count
+    }
+
+    // Follows the quotes in the bytes just read into the value, which `csv-core` took as they came. A value's quotes are
+    // malformed in three ways, each named as csv-parse names it: a quote inside a value that no quote opened, text
+    // between a closing quote and the next delimiter, and a quote never closed, which `finish` finds. Only the quotes
+    // are looked for, never every byte, so a well-formed value costs little.
+    fn check_quotes(&mut self, bytes: &[u8]) {
+        if self.quote_state == QuoteState::Unquoted {
+            if let Some(quote_index) = bytes.iter().position(|&byte| byte == QUOTE) {
+                let mut value_bytes = self.field_bytes.clone();
+                value_bytes.extend_from_slice(&bytes[..quote_index]);
+                self.report_issue("INVALID_OPENING_QUOTE", Some(&value_bytes), &bytes[..quote_index]);
+                self.quote_state = QuoteState::Settled;
+            }
+            return;
+        }
+        let mut index = 0;
+        while index < bytes.len() {
+            match self.quote_state {
+                QuoteState::Opening => {
+                    self.quote_state = QuoteState::Quoted;
+                    index += 1;
+                }
+                QuoteState::Quoted => match bytes[index..].iter().position(|&byte| byte == QUOTE) {
+                    Some(quote_offset) => {
+                        self.quote_state = QuoteState::QuoteSeen;
+                        index += quote_offset + 1;
+                    }
+                    None => return,
+                },
+                QuoteState::QuoteSeen => {
+                    let byte = bytes[index];
+                    if byte == QUOTE {
+                        self.quote_state = QuoteState::Quoted; // An escaped quote, so the value carries on.
+                        index += 1;
+                    } else {
+                        if byte != self.delimiter && byte != b'\n' && byte != b'\r' {
+                            self.report_issue("CSV_INVALID_CLOSING_QUOTE", Some(&[byte]), &bytes[..index]);
+                        }
+                        self.quote_state = QuoteState::Settled;
+                        return;
+                    }
+                }
+                _ => return,
+            }
+        }
+    }
+
+    // Only a record's first problem is reported, so the count of issues is the count of records left out.
+    // `bytes_before` are the bytes read since lines were last counted, up to the problem, so its line is exact.
+    fn report_issue(&mut self, id: &'static str, value_bytes: Option<&[u8]>, bytes_before: &[u8]) {
+        if self.is_record_bad {
+            return;
+        }
+        self.is_record_bad = true;
+        if self.issues.len() >= MAX_KEPT_ISSUE_COUNT {
+            return;
+        }
+        let mut problem_line_count = self.line_count;
+        let mut previous_byte = self.previous_line_byte;
+        for &byte in bytes_before {
+            if byte == b'\r' || (byte == b'\n' && previous_byte != b'\r') {
+                problem_line_count += 1;
+            }
+            previous_byte = byte;
+        }
+        let line_number = self.record_start_line_count + 1;
+        let problem_line_number = problem_line_count + 1;
+        self.issues.push(RecordIssue {
+            id,
+            line_number,
+            end_line_number: if problem_line_number > line_number { Some(problem_line_number) } else { None },
+            field_number: self.record_value_count + 1,
+            record_number: self.record_count + self.bad_record_count + 1,
+            value: value_bytes.map(|bytes| {
+                let text = String::from_utf8_lossy(bytes);
+                if text.chars().count() <= MAX_ISSUE_VALUE_LENGTH { text.into_owned() } else { format!("{}…", text.chars().take(MAX_ISSUE_VALUE_LENGTH).collect::<String>()) }
+            }),
+        });
     }
 
     fn complete_value(&mut self) {
         let value = String::from_utf8_lossy(&self.field_bytes);
-        self.batch_text_length += if value.is_ascii() { value.len() as u32 } else { value.encode_utf16().count() as u32 };
+        if value.is_ascii() {
+            self.batch_text_length += value.len() as u32;
+        } else {
+            self.batch_text_length += value.encode_utf16().count() as u32;
+            self.replacement_character_count += value.matches(REPLACEMENT_CHARACTER).count() as u32;
+        }
         self.batch.text.push_str(&value);
         self.batch.value_ends.push(self.batch_text_length);
         self.batch.value_quoted.push(u8::from(self.is_field_quoted));
         self.field_bytes.clear();
         self.is_field_quoted = false;
+        self.quote_state = QuoteState::Unquoted;
         self.record_value_count += 1;
     }
 
     // Records are uneven when their number of values differs from the first record's, as csv-parse counts them.
     fn complete_record(&mut self) {
+        // A record with a malformed value is left out: its values are taken back out of the batch, and it is counted as
+        // an issue, not as a record.
+        if self.is_record_bad {
+            self.is_record_bad = false;
+            self.bad_record_count += 1;
+            self.batch.text.truncate(self.complete_batch_text_byte_length);
+            self.batch.value_ends.truncate(self.complete_batch_value_count);
+            self.batch.value_quoted.truncate(self.complete_batch_value_count);
+            self.batch_text_length = self.complete_batch_text_length;
+            self.record_value_count = 0;
+            self.is_at_record_start = true;
+            self.is_at_field_start = true;
+            return;
+        }
         match self.first_record_value_count {
             None => self.first_record_value_count = Some(self.record_value_count),
             Some(count) if count != self.record_value_count => self.non_uniform_record_count += 1,

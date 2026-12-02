@@ -129,7 +129,17 @@ describe('Tool', () => {
                 ['a', 'b'],
                 [null, '']
             ]);
-            expect(summary).toEqual({ byteCount: 10, commentLineCount: 0, emptyLineCount: 1, lineCount: 3, nonUniformRecordCount: 0, recordCount: 2 });
+            expect(summary).toEqual({
+                byteCount: 10,
+                commentLineCount: 0,
+                emptyLineCount: 1,
+                issueCount: 0,
+                issues: [],
+                lineCount: 3,
+                nonUniformRecordCount: 0,
+                recordCount: 2,
+                replacementCharacterCount: 0
+            });
         });
 
         it('reads values split across chunks, with line endings and delimiters inside quotes', async () => {
@@ -203,6 +213,96 @@ describe('Tool', () => {
             expect(listValues(chunks)).toEqual([[value], [value], [value]]);
         });
 
+        it('leaves out a record with a quote in the middle of a value, and reports it with its line, value and record', async () => {
+            const { chunks, summary } = await parseStream(createStream('a,b\n1,5" screen\n2,ok\n'));
+
+            expect(listValues(chunks)).toEqual([
+                ['a', 'b'],
+                ['2', 'ok']
+            ]);
+            expect(summary).toMatchObject({ issueCount: 1, lineCount: 4, nonUniformRecordCount: 0, recordCount: 2 });
+            expect(summary.issues).toEqual([
+                {
+                    endLineNumber: undefined,
+                    fieldNumber: 2,
+                    id: 'INVALID_OPENING_QUOTE',
+                    lineNumber: 2,
+                    message: 'A quote opens in the middle of a value.',
+                    recordNumber: 2,
+                    severityId: 'error',
+                    value: '5'
+                }
+            ]);
+        });
+
+        it('leaves out a record with text after a closing quote, on the line the problem is on, even split across chunks', async () => {
+            const { chunks, summary } = await parseStream(createStream('a,b\n1,"x\ny', '"z,3\n2,ok\n'));
+
+            expect(listValues(chunks)).toEqual([
+                ['a', 'b'],
+                ['2', 'ok']
+            ]);
+            expect(summary.issues).toEqual([
+                expect.objectContaining({ endLineNumber: 3, fieldNumber: 2, id: 'CSV_INVALID_CLOSING_QUOTE', lineNumber: 2, recordNumber: 2, value: 'z' })
+            ]);
+        });
+
+        it('reports a quote that is never closed, from the line it opens on to the end, and leaves its record out', async () => {
+            const { chunks, summary } = await parseStream(createStream('a,b\n1,"x\n2,ok\n'));
+
+            expect(listValues(chunks)).toEqual([['a', 'b']]);
+            expect(summary.issues).toEqual([expect.objectContaining({ endLineNumber: 4, id: 'CSV_QUOTE_NOT_CLOSED', lineNumber: 2 })]);
+            expect(summary.recordCount).toBe(1);
+        });
+
+        it('accepts escaped quotes, quoted delimiters and a closing quote at the end of the text', async () => {
+            const { chunks, summary } = await parseStream(createStream('"a ""b""","c,d"\n"e","f"'));
+
+            expect(listValues(chunks)).toEqual([
+                ['a "b"', 'c,d'],
+                ['e', 'f']
+            ]);
+            expect(summary.issueCount).toBe(0);
+        });
+
+        it('reports only the first problem in a record, counts every record left out and keeps the first 100 issues', async () => {
+            const badRecords = Array.from({ length: 130 }, (_value, index) => `${String(index)},a"b,c"d\n`).join('');
+
+            const { chunks, summary } = await parseStream(createStream(`x,y,z\n${badRecords}1,2,3\n`));
+
+            expect(listValues(chunks)).toEqual([
+                ['x', 'y', 'z'],
+                ['1', '2', '3']
+            ]);
+            expect(summary.issueCount).toBe(130);
+            expect(summary.issues).toHaveLength(100);
+            expect(summary.issues.at(-1)).toMatchObject({ lineNumber: 101, recordNumber: 101 });
+        });
+
+        it('counts the characters put in place of bytes that are not text, in UTF-8 and in another encoding', async () => {
+            const invalidUtf8Stream = new ReadableStream<Uint8Array>({
+                start(controller): void {
+                    controller.enqueue(new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x2c, 0xe9, 0x0a])); // 'café,é' in Windows-1252, read as UTF-8.
+                    controller.close();
+                }
+            });
+            const oddByteStream = new ReadableStream<Uint8Array>({
+                start(controller): void {
+                    controller.enqueue(new Uint8Array([0x61, 0x00, 0x0a, 0x00, 0x62])); // 'a' and a line feed in UTF-16LE, then half a character.
+                    controller.close();
+                }
+            });
+
+            const { chunks, summary } = await parseStream(invalidUtf8Stream);
+            const { summary: transcodedSummary } = await parseStream(oddByteStream, { encodingId: 'utf-16le' });
+            const { summary: cleanSummary } = await parseStream(createStream('café,é\n'));
+
+            expect(listValues(chunks)).toEqual([['caf\u{FFFD}', '\u{FFFD}']]);
+            expect(summary.replacementCharacterCount).toBe(2);
+            expect(transcodedSummary.replacementCharacterCount).toBe(1);
+            expect(cleanSummary.replacementCharacterCount).toBe(0);
+        });
+
         it('hands records over in chunks of the size asked for', async () => {
             const { chunks } = await parseStream(createStream('1\n2\n3\n4\n5\n'), { chunkSize: 2 });
 
@@ -249,6 +349,28 @@ describe('Tool', () => {
             expect(result.recordDelimiterId).toBe('\n');
             expect(result.issues).toEqual([]);
             expect(result.parsedRecords[1]).toEqual(['1', '2']);
+        });
+
+        it('reports a malformed record in a preview and leaves it out, as parseStream does', async () => {
+            const bytes = new TextEncoder().encode('a,b\n1,"x"y\n2,ok\n');
+            const result = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'utf-8', isComplete: true, valueDelimiterIds: [','] });
+
+            expect(result.parsedRecords).toEqual([
+                ['a', 'b'],
+                ['2', 'ok']
+            ]);
+            expect(result.issues).toEqual([expect.objectContaining({ id: 'CSV_INVALID_CLOSING_QUOTE', lineNumber: 2, value: 'y' })]);
+        });
+
+        it('takes a quote left open at the end of a preview cut short as a value it stopped in, not an issue', async () => {
+            const bytes = new TextEncoder().encode('a,b\n1,"x\n2');
+            const options = { dataFormatId: 'dtv' as const, encodingId: 'utf-8', valueDelimiterIds: [',' as const] };
+            const cutShort = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { ...options, isComplete: false });
+            const whole = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { ...options, isComplete: true });
+
+            expect(cutShort.parsedRecords).toEqual([['a', 'b']]);
+            expect(cutShort.issues).toEqual([]);
+            expect(whole.issues).toEqual([expect.objectContaining({ id: 'CSV_QUOTE_NOT_CLOSED', lineNumber: 2 })]);
         });
 
         it('reads a preview in another encoding as UTF-8, as parseStream does', async () => {

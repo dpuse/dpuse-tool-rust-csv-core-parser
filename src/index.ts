@@ -25,6 +25,16 @@ interface Utf8Transcoder {
     transcode: (bytes: Uint8Array) => Uint8Array;
 }
 
+// A record the Rust reader left out, as it hands it over.
+interface RecordIssue {
+    endLineNumber: number | undefined;
+    fieldNumber: number;
+    id: keyof typeof ISSUE_MESSAGES;
+    lineNumber: number;
+    recordNumber: number;
+    value: string | undefined;
+}
+
 export interface CsvProcessingOptions {
     delimiter?: string;
     hasHeaders?: boolean;
@@ -45,6 +55,13 @@ export const config = {
 } as const;
 
 const DEFAULT_CHUNK_SIZE = 10_000;
+
+// The problems the Rust reader reports, under the codes csv-parse gives them.
+const ISSUE_MESSAGES = {
+    CSV_INVALID_CLOSING_QUOTE: 'A closing quote is followed by something other than a delimiter or the end of the record.',
+    CSV_QUOTE_NOT_CLOSED: 'A quote opens and is never closed.',
+    INVALID_OPENING_QUOTE: 'A quote opens in the middle of a value.'
+} as const;
 
 // WebKit hands over a file stream in pieces of about 18 MB, against about 2 MB in Chromium. Each piece is copied into
 // WebAssembly memory, which never shrinks, so pieces that large grew it to 567 MB. Each piece is read in slices of this
@@ -113,15 +130,18 @@ export class Tool implements ParserInterface {
             }
             options.abortSignal.throwIfAborted();
             if (transcoder != null) yield* takeFullChunks(recordReader.pushChunk(transcoder.finish()));
-            yield* takeFullChunks(recordReader.finish());
+            yield* takeFullChunks(recordReader.finish(true));
             if (records.length > 0) yield { records, typeId: 'parsingRecordArray' };
             return {
                 byteCount: recordReader.byteCount,
                 commentLineCount: 0, // Comments are not read, as csv-parse is set up in 'dpuse-tool-adaltas-csv-parser'.
                 emptyLineCount: recordReader.emptyLineCount,
+                issueCount: recordReader.issueCount,
+                issues: takeIssues(recordReader),
                 lineCount: recordReader.lineCount,
                 nonUniformRecordCount: recordReader.nonUniformRecordCount,
-                recordCount: recordReader.recordCount
+                recordCount: recordReader.recordCount,
+                replacementCharacterCount: recordReader.replacementCharacterCount
             };
         } finally {
             options.abortSignal.removeEventListener('abort', cancelRead);
@@ -132,13 +152,13 @@ export class Tool implements ParserInterface {
 
     /**
      * Parse preview. Reads the preview's bytes the same way as 'parseStream': UTF-8 goes straight to the reader, and any
-     * other encoding is first read as UTF-8. 'csv-core' reads any text without error, so no issues are reported, and a
-     * quote left open simply runs to the end of the preview.
+     * other encoding is first read as UTF-8. A record with a malformed value is left out and reported as an issue. A
+     * quote left open at the end of a preview cut short is a value the preview stopped in, not an issue.
      */
     async parsePreview(bytes: Uint8Array, options: ParsePreviewOptions): Promise<ParsePreviewResult> {
         const { RecordReader } = await loadRustBindings();
         const decoder = await constructTextDecoder(options.encodingId, this.toolConfigs);
-        return await parseDelimitedPreview(bytes, options, decoder, async (preview, delimiter): Promise<{ issues: SampleIssue[]; records: ParsedRecord[] }> => {
+        return await parseDelimitedPreview(bytes, options, decoder, async (preview, delimiter, isComplete): Promise<{ issues: SampleIssue[]; records: ParsedRecord[] }> => {
             const transcoder = await constructUtf8Transcoder(preview.encodingId, this.toolConfigs);
             const recordReader = new RecordReader(convertDelimiterToByte(delimiter));
             try {
@@ -147,8 +167,8 @@ export class Tool implements ParserInterface {
                     const finalBatch = recordReader.pushChunk(transcoder.finish());
                     records.push(...unpackRecordBatch(finalBatch));
                 }
-                records.push(...unpackRecordBatch(recordReader.finish()));
-                return { issues: [], records };
+                records.push(...unpackRecordBatch(recordReader.finish(isComplete)));
+                return { issues: takeIssues(recordReader), records };
             } finally {
                 recordReader.free();
             }
@@ -256,6 +276,22 @@ async function constructUtf8Transcoder(encodingId: string, toolConfigs: ToolConf
         finish: () => encoder.encode(decoder.decode()),
         transcode: (bytes) => encoder.encode(decoder.decode(bytes, { stream: true }))
     };
+}
+
+// The issues the reader kept, each with the wording csv-parse gives the same problem, because the app shows its own
+// text only for the ids it knows.
+function takeIssues(recordReader: RustModule.RecordReader): SampleIssue[] {
+    const recordIssues = recordReader.takeIssues() as RecordIssue[];
+    return recordIssues.map(({ endLineNumber, fieldNumber, id, lineNumber, recordNumber, value }) => ({
+        endLineNumber,
+        fieldNumber,
+        id,
+        lineNumber,
+        message: ISSUE_MESSAGES[id],
+        recordNumber,
+        severityId: 'error',
+        value
+    }));
 }
 
 // Builds each record in the batch, which is freed once read. A value with nothing written, such as ',,', is null, and
