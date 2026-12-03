@@ -144,7 +144,7 @@ License data is updated each time `npm run document` is run, using [CycloneDX](h
 
 | Type       | Dependency                                                                                      | Version | License(s)                          | Document                                                                                                                                                                                                               |
 | :--------- | :---------------------------------------------------------------------------------------------- | :-----: | :---------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| JavaScript | [@dpuse/dpuse-shared](https://github.com/dpuse/dpuse-shared)                                    | 1.0.262 | MIT                                 | [LICENSE](licenses/downloads/@dpuse/dpuse-shared@1.0.262-LICENSE.txt)                                                                                                                                                  |
+| JavaScript | [@dpuse/dpuse-shared](https://github.com/dpuse/dpuse-shared)                                    | 1.0.264 | MIT                                 | [LICENSE](licenses/downloads/@dpuse/dpuse-shared@1.0.264-LICENSE.txt)                                                                                                                                                  |
 | JavaScript | [valibot](https://github.com/open-circle/valibot)                                               |  1.5.0  | MIT                                 | [LICENSE](licenses/downloads/valibot@1.5.0-LICENSE.txt)                                                                                                                                                                |
 | Rust       | [cfg-if](https://github.com/rust-lang/cfg-if)                                                   |  1.0.4  | MIT OR Apache-2.0                   | [LICENSE-APACHE](licenses/downloads/cfg-if@1.0.4-LICENSE-APACHE) [LICENSE-MIT](licenses/downloads/cfg-if@1.0.4-LICENSE-MIT)                                                                                            |
 | Rust       | [console_error_panic_hook](https://github.com/rustwasm/console_error_panic_hook)                |  0.1.7  | Apache-2.0/MIT                      | [LICENSE-APACHE](licenses/downloads/console_error_panic_hook@0.1.7-LICENSE-APACHE) [LICENSE-MIT](licenses/downloads/console_error_panic_hook@0.1.7-LICENSE-MIT)                                                        |
@@ -178,7 +178,7 @@ The dependency tree below shows how each package in the table above is reached �
 
 #### JavaScript
 
-- **[@dpuse/dpuse-shared](https://github.com/dpuse/dpuse-shared)** 1.0.262 — this month: 2026-12-02
+- **[@dpuse/dpuse-shared](https://github.com/dpuse/dpuse-shared)** 1.0.264 — this month: 2026-12-03
     - **[valibot](https://github.com/open-circle/valibot)** 1.5.0 — 2 mths ago: 2026-09-09
 
 #### Rust
@@ -208,7 +208,7 @@ The dependency tree below shows how each package in the table above is reached �
                 - **[futures-sink](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
                 - **[futures-task](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
                 - **[memchr](https://github.com/BurntSushi/memchr)** 2.8.0 — 9 mths ago: 2026-02-06 ⚠️ → latest: 2.8.3 — 4 mths ago: 2026-07-08 ❗
-                - **[pin-project-lite](https://github.com/taiki-e/pin-project-lite)** 0.2.17 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.2.18 — this month: 2026-11-19 ❗
+                - **[pin-project-lite](https://github.com/taiki-e/pin-project-lite)** 0.2.17 — 9 mths ago: 2026-02-27 ⚠️ → latest: 0.2.19 — this month: 2026-12-02 ❗
                 - **[slab](https://github.com/tokio-rs/slab)** 0.4.12 — 10 mths ago: 2026-01-31 ⚠️
         - **[futures-io](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
         - **[futures-sink](https://github.com/rust-lang/futures-rs)** 0.3.32 — 9 mths ago: 2026-02-15 ⚠️ → latest: 0.3.34 — 3 mths ago: 2026-08-11 ❗
@@ -251,14 +251,14 @@ _Note: Sonda's Vite reports currently exclude CSS files, since Vite does not gen
 
 | Chunk/Module/File                                                     | Composition                                                                                    |
 | :-------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------- |
-| **All 2 files**                                                       | 194.9&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;72.4&nbsp;kB                                               |
-| **dist/dpuse_tool_rust_csv_core_parser-DKNpYaiw.js**                  | 161.6&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;64.8&nbsp;kB&nbsp;·&nbsp;82.9%&nbsp;of&nbsp;the&nbsp;build |
-| &nbsp;&nbsp;&nbsp;&nbsp;(Rust WebAssembly as base64, 108.3 kB binary) | `██████████████████░░`&nbsp;89.4%&nbsp;·&nbsp;144.4&nbsp;kB                                    |
-| &nbsp;&nbsp;&nbsp;&nbsp;wasm → ….js                                   | `██░░░░░░░░░░░░░░░░░░`&nbsp;9.8%&nbsp;·&nbsp;15.8&nbsp;kB                                      |
+| **All 2 files**                                                       | 195.0&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;72.4&nbsp;kB                                               |
+| **dist/dpuse_tool_rust_csv_core_parser-DEXsnhuY.js**                  | 161.8&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;64.8&nbsp;kB&nbsp;·&nbsp;82.9%&nbsp;of&nbsp;the&nbsp;build |
+| &nbsp;&nbsp;&nbsp;&nbsp;(Rust WebAssembly as base64, 108.4 kB binary) | `██████████████████░░`&nbsp;89.4%&nbsp;·&nbsp;144.6&nbsp;kB                                    |
+| &nbsp;&nbsp;&nbsp;&nbsp;wasm → ….js                                   | `██░░░░░░░░░░░░░░░░░░`&nbsp;9.7%&nbsp;·&nbsp;15.8&nbsp;kB                                      |
 | &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `░░░░░░░░░░░░░░░░░░░░`&nbsp;0.9%&nbsp;·&nbsp;1.4&nbsp;kB                                       |
 | **dist/dpuse-tool-rust-csv-core-parser.es.js**                        | 33.3&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;7.6&nbsp;kB&nbsp;·&nbsp;17.1%&nbsp;of&nbsp;the&nbsp;build   |
-| &nbsp;&nbsp;&nbsp;&nbsp;@dpuse/dpuse-shared → dist/dpuse-shared.es.js | `███████████████░░░░░`&nbsp;76.5%&nbsp;·&nbsp;25.5&nbsp;kB                                     |
-| &nbsp;&nbsp;&nbsp;&nbsp;src → index.ts                                | `███░░░░░░░░░░░░░░░░░`&nbsp;13.6%&nbsp;·&nbsp;4.5&nbsp;kB                                      |
+| &nbsp;&nbsp;&nbsp;&nbsp;@dpuse/dpuse-shared → dist/dpuse-shared.es.js | `███████████████░░░░░`&nbsp;76.6%&nbsp;·&nbsp;25.5&nbsp;kB                                     |
+| &nbsp;&nbsp;&nbsp;&nbsp;src → index.ts                                | `███░░░░░░░░░░░░░░░░░`&nbsp;13.5%&nbsp;·&nbsp;4.5&nbsp;kB                                      |
 | &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `██░░░░░░░░░░░░░░░░░░`&nbsp;9.9%&nbsp;·&nbsp;3.3&nbsp;kB                                       |
 
 Bars show each row's share of its output file.

@@ -31,7 +31,6 @@ interface RecordIssue {
     fieldNumber: number;
     id: keyof typeof ISSUE_MESSAGES;
     lineNumber: number;
-    recordNumber: number;
     value: string | undefined;
 }
 
@@ -283,13 +282,12 @@ async function constructUtf8Transcoder(encodingId: string, toolConfigs: ToolConf
 // never closed is an error, because it takes in the rest of the text, so nothing after it is read.
 function takeIssues(recordReader: RustModule.RecordReader): SampleIssue[] {
     const recordIssues = recordReader.takeIssues() as RecordIssue[];
-    return recordIssues.map(({ endLineNumber, fieldNumber, id, lineNumber, recordNumber, value }) => ({
+    return recordIssues.map(({ endLineNumber, fieldNumber, id, lineNumber, value }) => ({
         endLineNumber,
         fieldNumber,
         id,
         lineNumber,
         message: ISSUE_MESSAGES[id],
-        recordNumber,
         severityId: id === 'CSV_QUOTE_NOT_CLOSED' ? 'error' : 'warning',
         value
     }));

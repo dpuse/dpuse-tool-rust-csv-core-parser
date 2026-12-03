@@ -228,7 +228,6 @@ describe('Tool', () => {
                     id: 'INVALID_OPENING_QUOTE',
                     lineNumber: 2,
                     message: 'A quote opens in the middle of a value.',
-                    recordNumber: 2,
                     severityId: 'warning',
                     value: '5'
                 }
@@ -243,7 +242,7 @@ describe('Tool', () => {
                 ['2', 'ok']
             ]);
             expect(summary.issues).toEqual([
-                expect.objectContaining({ endLineNumber: 3, fieldNumber: 2, id: 'CSV_INVALID_CLOSING_QUOTE', lineNumber: 2, recordNumber: 2, value: 'z' })
+                expect.objectContaining({ endLineNumber: 3, fieldNumber: 2, id: 'CSV_INVALID_CLOSING_QUOTE', lineNumber: 2, value: 'z' })
             ]);
         });
 
@@ -251,8 +250,14 @@ describe('Tool', () => {
             const { chunks, summary } = await parseStream(createStream('a,b\n1,"x\n2,ok\n'));
 
             expect(listValues(chunks)).toEqual([['a', 'b']]);
-            expect(summary.issues).toEqual([expect.objectContaining({ endLineNumber: 4, id: 'CSV_QUOTE_NOT_CLOSED', lineNumber: 2, severityId: 'error' })]); // Nothing after it is read, so it is an error.
+            expect(summary.issues).toEqual([expect.objectContaining({ endLineNumber: 3, id: 'CSV_QUOTE_NOT_CLOSED', lineNumber: 2, severityId: 'error' })]); // Nothing after it is read, so it is an error.
             expect(summary.recordCount).toBe(1);
+        });
+
+        it('ends a quote that is never closed on the last line of text, whether or not a line ending follows it', async () => {
+            const { summary } = await parseStream(createStream('a,b\n1,"x\n2,ok'));
+
+            expect(summary.issues).toEqual([expect.objectContaining({ endLineNumber: 3, id: 'CSV_QUOTE_NOT_CLOSED', lineNumber: 2 })]);
         });
 
         it('accepts escaped quotes, quoted delimiters and a closing quote at the end of the text', async () => {
@@ -276,7 +281,7 @@ describe('Tool', () => {
             ]);
             expect(summary.issueCount).toBe(130);
             expect(summary.issues).toHaveLength(100);
-            expect(summary.issues.at(-1)).toMatchObject({ lineNumber: 101, recordNumber: 101 });
+            expect(summary.issues.at(-1)).toMatchObject({ lineNumber: 101 });
         });
 
         it('counts the characters put in place of bytes that are not text, in UTF-8 and in another encoding', async () => {

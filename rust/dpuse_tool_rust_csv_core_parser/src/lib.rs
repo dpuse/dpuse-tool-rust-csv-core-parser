@@ -219,7 +219,6 @@ struct RecordIssue {
     line_number: u32, // The record's first line, counting from 1.
     end_line_number: Option<u32>, // The line the problem is on, when it is past the record's first.
     field_number: u32, // The value's position in its record, counting from 1.
-    record_number: u32, // Counting from 1, with the header and the records left out before it included.
     value: Option<String>, // The value or character at fault, shortened when long.
 }
 
@@ -335,7 +334,10 @@ impl RecordReader {
         }
         if self.quote_state == QuoteState::Quoted {
             if is_complete {
-                self.report_issue("CSV_QUOTE_NOT_CLOSED", None, &[]);
+                // The quote runs to the end of the text. A final line ending closes the last line rather than starting
+                // another, so the quote ends on the line before it.
+                let ends_with_line_ending = self.previous_line_byte == b'\n' || self.previous_line_byte == b'\r';
+                self.report_issue_at("CSV_QUOTE_NOT_CLOSED", None, self.line_count - u32::from(ends_with_line_ending));
             }
             self.is_record_bad = true;
         }
@@ -540,16 +542,8 @@ impl RecordReader {
         }
     }
 
-    // Only a record's first problem is reported, so the count of issues is the count of records left out.
     // `bytes_before` are the bytes read since lines were last counted, up to the problem, so its line is exact.
     fn report_issue(&mut self, id: &'static str, value_bytes: Option<&[u8]>, bytes_before: &[u8]) {
-        if self.is_record_bad {
-            return;
-        }
-        self.is_record_bad = true;
-        if self.issues.len() >= MAX_KEPT_ISSUE_COUNT {
-            return;
-        }
         let mut problem_line_count = self.line_count;
         let mut previous_byte = self.previous_line_byte;
         for &byte in bytes_before {
@@ -558,6 +552,19 @@ impl RecordReader {
             }
             previous_byte = byte;
         }
+        self.report_issue_at(id, value_bytes, problem_line_count);
+    }
+
+    // Only a record's first problem is reported, so the count of issues is the count of records left out.
+    // `problem_line_count` is the count of line endings before the problem, so the problem is on the line after them.
+    fn report_issue_at(&mut self, id: &'static str, value_bytes: Option<&[u8]>, problem_line_count: u32) {
+        if self.is_record_bad {
+            return;
+        }
+        self.is_record_bad = true;
+        if self.issues.len() >= MAX_KEPT_ISSUE_COUNT {
+            return;
+        }
         let line_number = self.record_start_line_count + 1;
         let problem_line_number = problem_line_count + 1;
         self.issues.push(RecordIssue {
@@ -565,7 +572,6 @@ impl RecordReader {
             line_number,
             end_line_number: if problem_line_number > line_number { Some(problem_line_number) } else { None },
             field_number: self.record_value_count + 1,
-            record_number: self.record_count + self.bad_record_count + 1,
             value: value_bytes.map(|bytes| {
                 let text = String::from_utf8_lossy(bytes);
                 if text.chars().count() <= MAX_ISSUE_VALUE_LENGTH { text.into_owned() } else { format!("{}…", text.chars().take(MAX_ISSUE_VALUE_LENGTH).collect::<String>()) }
