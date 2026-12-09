@@ -90,7 +90,7 @@ npm run build
 
 Prerequisites:
 
-- Node.js 24+
+- Node.js 26+
 - Rust toolchain
 - `wasm-pack` CLI: `curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh`
 
