@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 // ── DPUse Framework
 import { constructTextDecoder } from '@dpuse/dpuse-shared';
-import type { ParseStreamOptions, ParsedRecord, ParseStreamSummary, ToolConfig } from '@dpuse/dpuse-shared';
+import type { ParsedRecord, ParseStreamOptions, ParseStreamSummary, ToolConfig } from '@dpuse/dpuse-shared';
 
 // ── Local Framework
 import { Tool } from '@/index';
@@ -22,6 +22,8 @@ vi.mock('@dpuse/dpuse-shared', async (importOriginal) => {
 });
 
 // ── Constants ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const REPLACEMENT_CHARACTER = '\u{FFFD}';
 
 // Only read by 'loadTool', which these tests never reach.
 const TOOL_CONFIGS: ToolConfig[] = [
@@ -302,7 +304,7 @@ describe('Tool', () => {
             const { summary: transcodedSummary } = await parseStream(oddByteStream, { encodingId: 'utf-16le' });
             const { summary: cleanSummary } = await parseStream(createStream('café,é\n'));
 
-            expect(listValues(chunks)).toEqual([['caf\u{FFFD}', '\u{FFFD}']]);
+            expect(listValues(chunks)).toEqual([[`caf${REPLACEMENT_CHARACTER}`, REPLACEMENT_CHARACTER]]);
             expect(summary.replacementCharacterCount).toBe(2);
             expect(transcodedSummary.replacementCharacterCount).toBe(1);
             expect(cleanSummary.replacementCharacterCount).toBe(0);
