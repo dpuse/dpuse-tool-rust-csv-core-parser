@@ -1,6 +1,6 @@
 {
     "name": "@dpuse/dpuse-tool-rust-csv-core-parser",
-    "version": "1.0.135",
+    "version": "1.0.136",
     "private": false,
     "description": "CSV parser tool with Rust/WASM core for high-performance streaming",
     "license": "MIT",
@@ -65,7 +65,7 @@
         "@dpuse/dpuse-shared": "^1.0.285"
     },
     "devDependencies": {
-        "@dpuse/dpuse-development": "^1.1.123",
+        "@dpuse/dpuse-development": "^1.1.125",
         "@dpuse/eslint-config-dpuse": "^1.1.112",
         "@types/node": "^26.6.12",
         "@types/trusted-types": "^2.0.7",
