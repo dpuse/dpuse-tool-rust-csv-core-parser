@@ -380,6 +380,34 @@ describe('Tool', () => {
             expect(whole.issues).toEqual([expect.objectContaining({ id: 'CSV_QUOTE_NOT_CLOSED', lineNumber: 2 })]);
         });
 
+        it('leaves out the record a preview cut short stops part way through, without an issue', async () => {
+            const bytes = new TextEncoder().encode('1,a\n2,b\n3,c');
+            const options = { dataFormatId: 'dtv' as const, encodingId: 'utf-8', valueDelimiterIds: [',' as const] };
+            const cutShort = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { ...options, isComplete: false });
+            const whole = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { ...options, isComplete: true });
+
+            expect(cutShort.parsedRecords).toEqual([
+                ['1', 'a'],
+                ['2', 'b']
+            ]);
+            expect(cutShort.issues).toEqual([]);
+            expect(whole.parsedRecords).toEqual([
+                ['1', 'a'],
+                ['2', 'b'],
+                ['3', 'c']
+            ]);
+        });
+
+        it('keeps every record of a preview cut short at a line ending', async () => {
+            const bytes = new TextEncoder().encode('1,a\n2,b\n');
+            const result = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'utf-8', isComplete: false, valueDelimiterIds: [','] });
+
+            expect(result.parsedRecords).toEqual([
+                ['1', 'a'],
+                ['2', 'b']
+            ]);
+        });
+
         it('reads a preview in another encoding as UTF-8, as parseStream does', async () => {
             const bytes = new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x3b, 0x31, 0x0a]); // 'café;1' in windows-1252.
             const result = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'windows-1252', isComplete: true, valueDelimiterIds: [';'] });

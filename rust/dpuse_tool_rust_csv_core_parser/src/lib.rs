@@ -265,6 +265,7 @@ pub struct RecordReader {
     quote_state: QuoteState,
     record_start_line_count: u32, // `line_count` where the record being read started.
     is_record_bad: bool, // A value of the record being read is malformed, so the record is left out when it ends.
+    is_record_cut: bool, // The read stopped part way through the record, so it is left out when it ends, but is not an issue.
     bad_record_count: u32,
     issues: Vec<RecordIssue>, // The first `MAX_KEPT_ISSUE_COUNT`. `bad_record_count` counts every one.
     replacement_character_count: u32,
@@ -306,6 +307,7 @@ impl RecordReader {
             quote_state: QuoteState::Unquoted,
             record_start_line_count: 0,
             is_record_bad: false,
+            is_record_cut: false,
             bad_record_count: 0,
             issues: Vec::new(),
             replacement_character_count: 0,
@@ -326,20 +328,24 @@ impl RecordReader {
         self.take_batch()
     }
 
-    /// Ends the read. A quote still open is a problem only when the text is the whole item: a preview cut short stops
-    /// part way through a value. Either way the record it is in was not read to its end, so it is left out.
+    /// Ends the read. A quote still open is a problem only when the text is the whole item. A preview cut short stops
+    /// part way through its last record, inside a quote or not, so that record was not read to its end and is left out
+    /// without an issue. Otherwise a preview of the first 64 KB would count one record more than the same text read
+    /// again, which ends at its last line ending.
     pub fn finish(&mut self, is_complete: bool) -> RecordBatch {
         if !self.is_bom_checked {
             self.read_leading_bytes();
         }
-        if self.quote_state == QuoteState::Quoted {
-            if is_complete {
+        if is_complete {
+            if self.quote_state == QuoteState::Quoted {
                 // The quote runs to the end of the text. A final line ending closes the last line rather than starting
                 // another, so the quote ends on the line before it.
                 let ends_with_line_ending = self.previous_line_byte == b'\n' || self.previous_line_byte == b'\r';
                 self.report_issue_at("CSV_QUOTE_NOT_CLOSED", None, self.line_count - u32::from(ends_with_line_ending));
+                self.is_record_bad = true;
             }
-            self.is_record_bad = true;
+        } else if self.quote_state == QuoteState::Quoted || !self.is_at_record_start {
+            self.is_record_cut = true;
         }
         self.read(&[], true);
         if self.previous_line_byte != 0 {
@@ -599,10 +605,13 @@ impl RecordReader {
     // Records are uneven when their number of values differs from the first record's, as csv-parse counts them.
     fn complete_record(&mut self) {
         // A record with a malformed value is left out: its values are taken back out of the batch, and it is counted as
-        // an issue, not as a record.
-        if self.is_record_bad {
+        // an issue, not as a record. A record the read stopped part way through is left out the same way, uncounted.
+        if self.is_record_bad || self.is_record_cut {
+            if self.is_record_bad {
+                self.bad_record_count += 1;
+            }
             self.is_record_bad = false;
-            self.bad_record_count += 1;
+            self.is_record_cut = false;
             self.batch.text.truncate(self.complete_batch_text_byte_length);
             self.batch.value_ends.truncate(self.complete_batch_value_count);
             self.batch.value_quoted.truncate(self.complete_batch_value_count);
