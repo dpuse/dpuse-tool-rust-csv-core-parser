@@ -1,5 +1,5 @@
 {
-  "version": "1.0.138",
+  "version": "1.0.139",
   "name": "@dpuse/dpuse-tool-rust-csv-core-parser",
   "dependencies": {
     "@dpuse/dpuse-development": {
