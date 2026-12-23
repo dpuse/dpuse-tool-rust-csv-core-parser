@@ -12,6 +12,7 @@ use wasm_bindgen_futures::future_to_promise;
 use wasm_streams::ReadableStream as WasmReadableStream;
 
 pub mod inference;
+mod records;
 
 #[wasm_bindgen]
 pub fn init() {

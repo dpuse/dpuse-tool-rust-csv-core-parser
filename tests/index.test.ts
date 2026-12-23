@@ -3,11 +3,12 @@ import { readFile } from 'node:fs/promises';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 // ── DPUse Framework
+import type { ColumnReadingConfig, ParsedRecord, ParseStreamOptions, ParseStreamSummary, StoreValue, ToolConfig } from '@dpuse/dpuse-shared';
 import { constructOtherValueDelimiterId, constructTextDecoder } from '@dpuse/dpuse-shared';
-import type { ParsedRecord, ParseStreamOptions, ParseStreamSummary, ToolConfig } from '@dpuse/dpuse-shared';
 
 // ── Local Framework
-import { Tool } from '@/index';
+import type { AuditStreamOptions, CompleteStreamAuditOptions, ConvertedRecordsChunk, ConvertStreamOptions, StreamAudit } from '@/index';
+import { listConvertedValues, Tool } from '@/index';
 
 // ── Mocks ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -65,6 +66,30 @@ function listValues(chunks: ParsedRecord[][]): ParsedRecord[] {
     return chunks.flat();
 }
 
+function createByteStream(...chunks: Uint8Array[]): ReadableStream<Uint8Array> {
+    return new ReadableStream({
+        start(controller): void {
+            for (const chunk of chunks) controller.enqueue(chunk);
+            controller.close();
+        }
+    });
+}
+
+// A column with only what a test says about how it is read.
+function buildColumn(overrides: Partial<ColumnReadingConfig> & Pick<ColumnReadingConfig, 'dataTypeId'>): ColumnReadingConfig {
+    return { dataSubtypeId: undefined, dateOrderId: undefined, decimalSeparatorId: undefined, description: {}, id: 'column', label: {}, ...overrides } as ColumnReadingConfig;
+}
+
+// Each column's values, one for each record.
+function listChunkValues({ columns, recordCount }: ConvertedRecordsChunk): StoreValue[][] {
+    return columns.map((column) => listConvertedValues(column, recordCount));
+}
+
+// Columns of values turned into records of values.
+function transpose(columns: StoreValue[][]): StoreValue[][] {
+    return (columns[0] ?? []).map((_, recordIndex) => columns.map((column) => column[recordIndex] ?? null));
+}
+
 describe('Tool', () => {
     beforeAll(async () => {
         const wasmBytes = await readFile(WASM_URL);
@@ -113,7 +138,10 @@ describe('Tool', () => {
     describe('parseStream', () => {
         const parseStreamOptions = { abortSignal: new AbortController().signal, chunkSize: undefined, dataFormatId: 'dtv', encodingId: 'utf-8', valueDelimiterId: ',' } as const;
 
-        async function parseStream(stream: ReadableStream<Uint8Array>, options: Partial<ParseStreamOptions> = {}): Promise<{ chunks: ParsedRecord[][]; summary: ParseStreamSummary }> {
+        async function parseStream(
+            stream: ReadableStream<Uint8Array>,
+            options: Partial<ParseStreamOptions> = {}
+        ): Promise<{ chunks: ParsedRecord[][]; summary: ParseStreamSummary }> {
             const chunks: ParsedRecord[][] = [];
             const parsing = new Tool(TOOL_CONFIGS).parseStream(stream, { ...parseStreamOptions, ...options });
             let result = await parsing.next();
@@ -243,9 +271,7 @@ describe('Tool', () => {
                 ['a', 'b'],
                 ['2', 'ok']
             ]);
-            expect(summary.issues).toEqual([
-                expect.objectContaining({ endLineNumber: 3, fieldNumber: 2, id: 'CSV_INVALID_CLOSING_QUOTE', lineNumber: 2, value: 'z' })
-            ]);
+            expect(summary.issues).toEqual([expect.objectContaining({ endLineNumber: 3, fieldNumber: 2, id: 'CSV_INVALID_CLOSING_QUOTE', lineNumber: 2, value: 'z' })]);
         });
 
         it('reports a quote that is never closed, from the line it opens on to the end, and leaves its record out', async () => {
@@ -436,6 +462,189 @@ describe('Tool', () => {
             const result = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'cp850', isComplete: true, valueDelimiterIds: [';'] });
 
             expect(result.parsedRecords).toEqual([['café', '1']]);
+        });
+    });
+
+    describe('auditStream', () => {
+        const auditStreamOptions = {
+            abortSignal: new AbortController().signal,
+            chunkSize: undefined,
+            dataFormatId: 'dtv',
+            encodingId: 'utf-8',
+            hasHeaders: undefined,
+            valueDelimiterId: ','
+        } as const;
+        const completeOptions: CompleteStreamAuditOptions = { countsLeadingRecord: false, dateOrderId: 'dayFirst', decimalSeparatorId: '.', labels: [] };
+
+        async function auditStream(stream: ReadableStream<Uint8Array>, options: Partial<AuditStreamOptions> = {}): Promise<{ recordCounts: number[]; streamAudit: StreamAudit }> {
+            const recordCounts: number[] = [];
+            const auditing = new Tool(TOOL_CONFIGS).auditStream(stream, { ...auditStreamOptions, ...options });
+            let result = await auditing.next();
+            while (result.done !== true) {
+                recordCounts.push(result.value.recordCount);
+                result = await auditing.next();
+            }
+            return { recordCounts, streamAudit: result.value };
+        }
+
+        it('holds the first record back, counts the rest into their columns and reports what it read', async () => {
+            const { recordCounts, streamAudit } = await auditStream(createStream('Name,Amount,When\nAda,"1,5",03/04/2024\n', 'Lin,2,\nNA,x,""\n'));
+
+            expect(recordCounts).toEqual([2, 2]);
+            expect(streamAudit.leadingRecord).toEqual(['Name', 'Amount', 'When']);
+            expect(streamAudit.inferenceCounts).toEqual([{ 'string.plain': 2 }, { 'numeric.decimal': 1, 'numeric.integer': 1, 'string.plain': 1 }, { 'temporal.date': 1 }]);
+            expect(streamAudit.summary).toMatchObject({ byteCount: 53, issueCount: 0, issues: [], lineCount: 5, recordCount: 4 });
+
+            const { columns, dataRecordCount } = streamAudit.complete({ ...completeOptions, labels: ['Name', 'Amount', 'When'] });
+
+            expect(dataRecordCount).toBe(3);
+            expect(columns.map(({ dataSubtypeId, dataTypeId }) => [dataTypeId, dataSubtypeId])).toEqual([
+                ['string', 'plain'],
+                ['string', 'plain'],
+                ['temporal', 'date']
+            ]);
+            expect(columns[0]).toMatchObject({
+                invalidValues: {},
+                nullWordValueCount: 1,
+                validDistinctValueCount: 3,
+                validFrequentValues: { Ada: 1, Lin: 1, NA: 1 },
+                validValueCount: 3
+            });
+            expect(columns[2]).toMatchObject({ blankValueCount: 1, dateOrderId: 'dayFirst', emptyValueCount: 1, formatIssueIds: ['dateOrderUnproven'], valueCount: 1 });
+            expect(columns[2]?.validLowestValues).toEqual([['2024-04-03', 1]]);
+            expect(Object.keys(columns[2]?.dateReadings ?? {})).toEqual(['dayFirst', 'monthFirst']);
+            expect(columns[0]).not.toHaveProperty('decimalSeparatorId'); // An item the column does not have is left out, not null.
+        });
+
+        it('reads numbers with the locale’s decimal separator when the column proves neither, and gives both readings', async () => {
+            const { streamAudit } = await auditStream(createStream('1,234;$5\n2,345;7 %\n3,456;8\n'), { hasHeaders: false, valueDelimiterId: ';' });
+
+            expect(streamAudit.leadingRecord).toBeUndefined();
+
+            const { columns, dataRecordCount } = streamAudit.complete({ ...completeOptions, decimalSeparatorId: ',' });
+
+            expect(dataRecordCount).toBe(3);
+            expect(columns[0]).toMatchObject({ dataSubtypeId: 'decimal', dataTypeId: 'numeric', decimalSeparatorId: ',', validMaxDecimals: 3, validMaxWholeDigits: 1 });
+            expect(columns[0]?.numericReadings?.['.']).toMatchObject({ dataSubtypeId: 'integer', validMaxWholeDigits: 4 });
+            expect(columns[1]).toMatchObject({ plainNumberValueCount: 2, unitCounts: [['$', 1], ['%', 1]], validValueCount: 3 }); // prettier-ignore
+        });
+
+        it('counts the record held back as data when told to, and keeps the columns of a header wider than its records', async () => {
+            const counted = await auditStream(createStream('1\n2\n'));
+            const wide = await auditStream(createStream('a,b\n1\n'));
+
+            expect(counted.streamAudit.complete({ ...completeOptions, countsLeadingRecord: true })).toMatchObject({ columns: [{ validValueCount: 2 }], dataRecordCount: 2 });
+            expect(wide.streamAudit.complete(completeOptions).columns.map(({ dataTypeId }) => dataTypeId)).toEqual(['numeric', 'unknown']);
+        });
+
+        it('reads text that is not UTF-8 and leaves out a malformed record, as parseStream does', async () => {
+            const { streamAudit } = await auditStream(createByteStream(Uint8Array.of(0x63, 0x61, 0x66, 0xe9, 0x0a, 0x61, 0x22, 0x62, 0x0a, 0x78, 0x0a)), {
+                encodingId: 'windows-1252',
+                hasHeaders: false
+            });
+
+            expect(streamAudit.summary).toMatchObject({ issueCount: 1, recordCount: 2 });
+            expect(streamAudit.summary.issues[0]).toMatchObject({ id: 'INVALID_OPENING_QUOTE', lineNumber: 2 });
+            expect(streamAudit.complete(completeOptions).columns[0]?.validFrequentValues).toEqual({ café: 1, x: 1 });
+        });
+
+        it('can be discarded without being completed', async () => {
+            const { streamAudit } = await auditStream(createStream('1\n'));
+
+            expect(() => {
+                streamAudit.discard();
+            }).not.toThrow();
+        });
+
+        it('rejects with the reason when aborted', async () => {
+            const abortController = new AbortController();
+            const stream = new ReadableStream<Uint8Array>({
+                start(controller): void {
+                    controller.enqueue(new TextEncoder().encode('a\n'));
+                }
+            });
+            setTimeout(() => {
+                abortController.abort(new Error('Stopped.'));
+            }, 0);
+
+            await expect(auditStream(stream, { abortSignal: abortController.signal })).rejects.toThrow('Stopped.');
+        });
+    });
+
+    describe('convertStream', () => {
+        const convertStreamOptions = {
+            abortSignal: new AbortController().signal,
+            chunkSize: undefined,
+            dataFormatId: 'dtv',
+            encodingId: 'utf-8',
+            hasHeaders: true,
+            valueDelimiterId: ';'
+        } as const;
+
+        async function convertStream(
+            stream: ReadableStream<Uint8Array>,
+            options: Partial<ConvertStreamOptions> & Pick<ConvertStreamOptions, 'columnConfigs'>
+        ): Promise<{ chunks: ConvertedRecordsChunk[]; summary: ParseStreamSummary }> {
+            const chunks: ConvertedRecordsChunk[] = [];
+            const converting = new Tool(TOOL_CONFIGS).convertStream(stream, { ...convertStreamOptions, ...options });
+            let result = await converting.next();
+            while (result.done !== true) {
+                chunks.push(result.value);
+                result = await converting.next();
+            }
+            return { chunks, summary: result.value };
+        }
+
+        it('reads each value as its column’s type and leaves the header out', async () => {
+            const columnConfigs = [
+                buildColumn({ dataSubtypeId: 'plain', dataTypeId: 'string' }),
+                buildColumn({ dataSubtypeId: 'decimal', dataTypeId: 'numeric', decimalSeparatorId: ',' }),
+                buildColumn({ dataTypeId: 'boolean' }),
+                buildColumn({ dataSubtypeId: 'date', dataTypeId: 'temporal', dateOrderId: 'dayFirst' }),
+                buildColumn({ dataSubtypeId: 'bigint', dataTypeId: 'numeric' }),
+                buildColumn({ dataTypeId: 'unknown' }),
+                buildColumn({ dataSubtypeId: 'plain', dataTypeId: 'string', derivedFromColumnIndex: 1 })
+            ];
+
+            const { chunks, summary } = await convertStream(
+                createStream('name;amount;ok;when;id;none\n é ;€1,5;yes;03/04/2024;9007199254740993;x\n', 'NULL;x;no;;1.5;\n"";50%;;20260101;7;\nshort\n'),
+                { columnConfigs }
+            );
+
+            expect(summary).toMatchObject({ issueCount: 0, recordCount: 5 });
+            expect(chunks.map(({ recordCount }) => recordCount)).toEqual([1, 3]);
+            expect(chunks[1]?.columns[1]).toEqual({ bigInts: new BigInt64Array(0), numbers: Float64Array.of(0, 0.5, 0), states: Uint8Array.of(0, 1, 0), typeId: 'numeric' });
+            expect(chunks.flatMap((chunk) => transpose(listChunkValues(chunk)))).toEqual([
+                [' é ', 1.5, true, new Date('2024-04-03T00:00:00Z'), 9_007_199_254_740_993n, null, '€'],
+                [null, null, false, null, null, null, null],
+                ['', 0.5, null, new Date('2026-01-01T00:00:00Z'), 7, null, '%'],
+                ['short', null, null, null, null, null, null]
+            ]);
+        });
+
+        it('reads blank values and null words in a text column as no value only when the column says so', async () => {
+            const kept = await convertStream(createStream('NA\n""\n'), { columnConfigs: [buildColumn({ dataTypeId: 'string' })], hasHeaders: false });
+            const emptied = await convertStream(createStream('NA\n""\n'), {
+                columnConfigs: [buildColumn({ blankValuesAreEmpty: true, dataTypeId: 'string', nullWordsAreEmpty: true })],
+                hasHeaders: false
+            });
+
+            expect(kept.chunks.flatMap((chunk) => listChunkValues(chunk))).toEqual([['NA', '']]);
+            expect(emptied.chunks.flatMap((chunk) => listChunkValues(chunk))).toEqual([[null, null]]);
+        });
+
+        it('rejects with the reason when aborted', async () => {
+            const abortController = new AbortController();
+            const stream = new ReadableStream<Uint8Array>({
+                start(controller): void {
+                    controller.enqueue(new TextEncoder().encode('a\n'));
+                }
+            });
+            setTimeout(() => {
+                abortController.abort(new Error('Stopped.'));
+            }, 0);
+
+            await expect(convertStream(stream, { abortSignal: abortController.signal, columnConfigs: [] })).rejects.toThrow('Stopped.');
         });
     });
 

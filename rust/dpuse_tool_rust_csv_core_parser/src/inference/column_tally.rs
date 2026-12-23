@@ -72,6 +72,7 @@ pub struct ColumnSummary {
     pub is_categorical: Option<bool>,                  // None for a text column with too few values to tell.
     pub null_value_count: u64,
     pub null_word_value_count: Option<u64>,            // Only for a text column, which keeps null words as values.
+    pub plain_number_value_count: u64,                 // Numbers with no percent sign, which with the units says whether the column needs a column for its units.
     pub numeric_readings: Option<NumericReadings>,     // Only for a column with numbers that could be read with either separator.
     pub valid_formats: Vec<(String, u64)>,
     pub valid_max_decimals: Option<f64>,               // The four ranges of digits are only for a column of numbers.
@@ -81,6 +82,8 @@ pub struct ColumnSummary {
     pub valid_min_size: Option<f64>,
     pub valid_min_whole_digits: Option<f64>,
     pub valid_value_count: u64,
+    pub unit_counts: Vec<(&'static str, u64)>,         // By unit, in the order each was first counted: a currency as written, such as 'USD' or '€', or '%'.
+    pub value_count: u64,                              // Values that are not void, valid or not.
     pub value_distribution: ValueDistribution,
 }
 
@@ -174,7 +177,7 @@ struct TallyCounts {
     plain_number_value_count: u64, // Numbers with no percent sign.
     scientific_value_count: u64,
     text_format_counts: Vec<TextFormatCount>, // The text subtypes the column could still take.
-    unit_ids: Vec<&'static str>,              // A currency as written, such as 'USD' or '€', or '%'.
+    unit_counts: Vec<(&'static str, u64)>,    // By unit: a currency as written, such as 'USD' or '€', or '%'.
     value_count: u64,                         // Values that are not void.
 }
 
@@ -225,7 +228,7 @@ impl ColumnTally {
                 plain_number_value_count: 0,
                 scientific_value_count: 0,
                 text_format_counts: TEXT_FORMAT_IDS.iter().map(|&text_format_id| TextFormatCount { match_count: 0, miss_count: 0, text_format_id }).collect(),
-                unit_ids: Vec::new(),
+                unit_counts: Vec::new(),
                 value_count: 0,
             },
             profile: ColumnProfile::new(),
@@ -261,6 +264,12 @@ impl ColumnTally {
         self.counts.tally_classified_value(trimmed_value, &classification, &mut self.profile);
     }
 
+    /// The counts by type key so far, without the numbers whose separator the column has yet to settle, for telling a
+    /// header from data before the column is complete.
+    pub fn inference_counts(&self) -> &[(&'static str, u64)] {
+        &self.counts.inference_counts
+    }
+
     /// Settles how the column reads ambiguous values, then chooses its type. 'label' is the column's name, which can
     /// support its holding categories. 'data_record_count' is how many records the column was read from.
     pub fn complete(mut self, locale: ColumnLocale, label: &str, data_record_count: u64) -> ColumnSummary {
@@ -282,6 +291,7 @@ impl ColumnTally {
             null_value_count: 0,
             null_word_value_count: None,
             numeric_readings: None,
+            plain_number_value_count: self.counts.plain_number_value_count,
             valid_formats: Vec::new(),
             valid_max_decimals: None,
             valid_max_size: None,
@@ -290,6 +300,8 @@ impl ColumnTally {
             valid_min_size: None,
             valid_min_whole_digits: None,
             valid_value_count: 0,
+            unit_counts: Vec::new(),
+            value_count: 0,
             value_distribution: ValueDistribution::default(),
         };
         let counts = &mut self.counts;
@@ -309,6 +321,8 @@ impl ColumnTally {
         summary.inference_counts = std::mem::take(&mut counts.inference_counts);
         summary.valid_value_count = counts.value_count - summary.invalid_value_count.unwrap_or(0);
         summary.null_value_count = counts.null_value_count;
+        summary.unit_counts = std::mem::take(&mut counts.unit_counts);
+        summary.value_count = counts.value_count;
         // Whatever is left has no value in the item, including records too short to reach the column.
         summary.empty_value_count = data_record_count.saturating_sub(counts.value_count + counts.blank_value_count + counts.null_value_count);
 
@@ -419,10 +433,11 @@ impl TallyCounts {
         }
         let is_percentage = classification.units_id == Some(UnitsId::Percentage);
         let unit_id = if is_percentage { Some(PERCENT_UNIT_ID) } else { classification.currency_symbol_id };
-        if let Some(unit_id) = unit_id
-            && !self.unit_ids.contains(&unit_id)
-        {
-            self.unit_ids.push(unit_id);
+        if let Some(unit_id) = unit_id {
+            match self.unit_counts.iter_mut().find(|(counted_unit_id, _)| *counted_unit_id == unit_id) {
+                Some(entry) => entry.1 += 1,
+                None => self.unit_counts.push((unit_id, 1)),
+            }
         }
         if is_percentage {
             self.percentage_value_count += 1;
@@ -687,7 +702,7 @@ impl TallyCounts {
     fn add_number_format_issues(&self, summary: &mut ColumnSummary, value_count: u64) {
         let has_scientific_minority = self.scientific_value_count > 0 && self.scientific_value_count * 2 < value_count;
         let has_mixed_scale = self.percentage_value_count > 0 && self.plain_number_value_count > 0;
-        let currency_count = self.unit_ids.iter().filter(|unit_id| **unit_id != PERCENT_UNIT_ID).count();
+        let currency_count = self.unit_counts.iter().filter(|(unit_id, _)| *unit_id != PERCENT_UNIT_ID).count();
         if has_scientific_minority {
             add_format_issue(summary, FormatIssueId::ScientificNotationMixed);
         }

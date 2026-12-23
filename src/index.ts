@@ -1,17 +1,8 @@
 // ── DPUse Framework
+import type { ColumnAuditConfig, ColumnReadingConfig, DateOrderId, DecimalSeparatorId, ParsedRecord, ParsedRecordsChunk } from '@dpuse/dpuse-shared';
 import { ConnectorError, constructTextDecoder, getValueDelimiterCharacter, ignoreErrors, parseDelimitedPreview } from '@dpuse/dpuse-shared'; // TODO: This should be  Module or Tool error?
-import type {
-    ParsedRecord,
-    ParsedRecordsChunk,
-    ParsePreviewOptions,
-    ParsePreviewResult,
-    ParserInterface,
-    ParseStreamOptions,
-    ParseStreamSummary,
-    SampleIssue,
-    ToolConfig,
-    ValueDelimiterId
-} from '@dpuse/dpuse-shared';
+import type { ParsePreviewOptions, ParsePreviewResult, ParserInterface, ParseStreamOptions, ParseStreamSummary } from '@dpuse/dpuse-shared';
+import type { SampleIssue, StoreValue, ToolConfig, ValueDelimiterId } from '@dpuse/dpuse-shared';
 
 // ── Local Framework
 import type * as RustModule from '../rust/dpuse_tool_rust_csv_core_parser/pkg/dpuse_tool_rust_csv_core_parser.js';
@@ -33,6 +24,64 @@ interface RecordIssue {
     lineNumber: number;
     value: string | undefined;
 }
+
+// ── Audit Stream
+export interface AuditStreamOptions extends ParseStreamOptions {
+    hasHeaders: boolean | undefined; // False counts the first record as data. Otherwise it is held back for the caller to decide.
+}
+
+// What an audit read, before its columns are completed. The caller decides whether the record held back is a header,
+// from each column's counts by type key, then completes the columns or discards them. One of the two must be called,
+// because the columns are held in WebAssembly memory until then.
+export interface StreamAudit {
+    complete: (options: CompleteStreamAuditOptions) => StreamAuditResult;
+    discard: () => void;
+    inferenceCounts: Record<string, number>[]; // Without the numbers whose decimal separator the column has yet to settle.
+    leadingRecord: ParsedRecord | undefined; // The first record, when it was held back.
+    summary: ParseStreamSummary;
+}
+
+export interface CompleteStreamAuditOptions {
+    countsLeadingRecord: boolean; // The record held back is data, not a header.
+    dateOrderId: DateOrderId; // The locale's, which settles a column whose dates prove neither order.
+    decimalSeparatorId: DecimalSeparatorId; // The locale's, which settles a column whose numbers prove neither separator.
+    labels: string[]; // The columns' names, by position, which can support a column's holding categories.
+}
+
+export interface StreamAuditResult {
+    columns: StreamAuditColumn[];
+    dataRecordCount: number;
+}
+
+// What the audit found in a column, under the names 'ColumnAuditConfig' gives them. The label, whether the column has
+// missing values and the column of its units are left to the caller, which is handed what it needs to work them out.
+export interface StreamAuditColumn extends Partial<Omit<ColumnAuditConfig, 'hasMissingValues' | 'label' | 'leadingInferenceCounts'>> {
+    plainNumberValueCount: number; // Numbers with no percent sign.
+    unitCounts: [string, number][]; // By unit, in the order each was first counted: a currency as written, or '%'.
+    valueCount: number; // Values that are not void, valid or not.
+}
+
+// ── Convert Stream
+export interface ConvertStreamOptions extends ParseStreamOptions {
+    columnConfigs: ColumnReadingConfig[];
+    hasHeaders: boolean; // The first record is a header, so it is left out.
+}
+
+// The records read from one slice of the stream, a column at a time, each value already read as its column's type.
+export interface ConvertedRecordsChunk {
+    columns: ConvertedColumn[];
+    recordCount: number;
+}
+
+// A column's values. 'states' has one entry for each record: 0 for no value and 1 for a value. A boolean is 1 for true
+// and 2 for false. A number's 2 means a whole number too large to be exact as a number, held in 'bigInts', which has
+// only those, in record order.
+export type ConvertedColumn =
+    | { states: Uint8Array; typeId: 'boolean' }
+    | { bigInts: BigInt64Array; numbers: Float64Array; states: Uint8Array; typeId: 'numeric' }
+    | { milliseconds: Float64Array; states: Uint8Array; typeId: 'temporal' }
+    | { typeId: 'text'; values: (string | null)[] }
+    | { typeId: 'unknown' };
 
 export interface CsvProcessingOptions {
     delimiter?: string;
@@ -61,6 +110,18 @@ const ISSUE_MESSAGES = {
     CSV_QUOTE_NOT_CLOSED: 'A quote opens and is never closed.',
     INVALID_OPENING_QUOTE: 'A quote opens in the middle of a value.'
 } as const;
+
+// How a column is read, as the Rust converter takes it: its type in the low three bits, then flags.
+const COLUMN_KINDS = { boolean: 2, numeric: 3, string: 1, temporal: 4, unit: 5, unknown: 0 } as const;
+const WHOLE_NUMBER_FLAG = 8;
+const DECIMAL_SEPARATOR_FLAGS = { ',': 16, '.': 32 } as const;
+const DATE_ORDER_FLAGS = { dayFirst: 64, monthFirst: 128 } as const;
+const BLANK_VALUES_ARE_EMPTY_FLAG = 256;
+const NULL_WORDS_ARE_EMPTY_FLAG = 512;
+
+// What a state says of a record's value in a converted column.
+const STATE_NULL = 0;
+const STATE_VALUE = 1; // For a boolean, true.
 
 // WebKit hands over a file stream in pieces of about 18 MB, against about 2 MB in Chromium. Each piece is copied into
 // WebAssembly memory, which never shrinks, so pieces that large grew it to 567 MB. Each piece is read in slices of this
@@ -175,6 +236,66 @@ export class Tool implements ParserInterface {
     }
 
     /**
+     * Audit stream. Reads delimited text as 'parseStream' does, but counts every value into its column's audit inside
+     * WebAssembly, so no value crosses into JavaScript. Yields how many records each slice of the stream completed, and
+     * reads no further until the next is asked for. Returns the audit for the caller to complete.
+     */
+    async *auditStream(stream: ReadableStream<Uint8Array>, options: AuditStreamOptions): AsyncGenerator<{ recordCount: number }, StreamAudit, undefined> {
+        const { RecordAuditor } = await loadRustBindings();
+        const transcoder = await constructUtf8Transcoder(options.encodingId, this.toolConfigs);
+        options.abortSignal.throwIfAborted();
+        const recordAuditor = new RecordAuditor(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders !== false);
+        let isHandedOver = false;
+        try {
+            for await (const slice of readSlices(stream, transcoder, options.abortSignal)) yield { recordCount: recordAuditor.pushChunk(slice) };
+            const finalRecordCount = recordAuditor.finish(true);
+            if (finalRecordCount > 0) yield { recordCount: finalRecordCount };
+            const streamAudit: StreamAudit = {
+                // Completing frees the auditor, so there is nothing left to discard.
+                complete: ({ countsLeadingRecord, dateOrderId, decimalSeparatorId, labels }) =>
+                    recordAuditor.complete(countsLeadingRecord, decimalSeparatorId === ',', dateOrderId === 'dayFirst', labels) as StreamAuditResult,
+                discard: () => {
+                    recordAuditor.free();
+                },
+                inferenceCounts: recordAuditor.inferenceCounts() as Record<string, number>[],
+                leadingRecord: recordAuditor.leadingRecord() as ParsedRecord | undefined,
+                summary: buildSummary(recordAuditor)
+            };
+            isHandedOver = true;
+            return streamAudit;
+        } finally {
+            if (!isHandedOver) recordAuditor.free();
+        }
+    }
+
+    /**
+     * Convert stream. Reads delimited text as 'parseStream' does, and reads each value as its column's audited type
+     * inside WebAssembly, as the engine's 'convertValue' and 'deriveValue' read it. Yields the records of each slice of
+     * the stream a column at a time, so a load is handed typed arrays rather than text. 'chunkSize' is not used, because
+     * a chunk is whatever a slice holds.
+     */
+    async *convertStream(stream: ReadableStream<Uint8Array>, options: ConvertStreamOptions): AsyncGenerator<ConvertedRecordsChunk, ParseStreamSummary, undefined> {
+        const { RecordConverter } = await loadRustBindings();
+        const transcoder = await constructUtf8Transcoder(options.encodingId, this.toolConfigs);
+        options.abortSignal.throwIfAborted();
+        const { columnConfigs } = options;
+        const kinds = Uint16Array.from(columnConfigs, buildColumnKind);
+        const sourceIndexes = Uint32Array.from(columnConfigs, (columnConfig, columnIndex) => columnConfig.derivedFromColumnIndex ?? columnIndex);
+        const recordConverter = new RecordConverter(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders, kinds, sourceIndexes);
+        try {
+            for await (const slice of readSlices(stream, transcoder, options.abortSignal)) {
+                const chunk = unpackConvertedBatch(recordConverter.pushChunk(slice), columnConfigs);
+                if (chunk.recordCount > 0) yield chunk;
+            }
+            const finalChunk = unpackConvertedBatch(recordConverter.finish(true), columnConfigs);
+            if (finalChunk.recordCount > 0) yield finalChunk;
+            return buildSummary(recordConverter);
+        } finally {
+            recordConverter.free();
+        }
+    }
+
+    /**
      * Process CSV data using transferable ReadableStream (Chromium path).
      */
     async processWithTransferableStream(
@@ -259,6 +380,113 @@ export class Tool implements ParserInterface {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+// The values of a converted column, one for each record, for a receiver that takes records value by value. A date, a
+// time or both is a 'Date'.
+export function listConvertedValues(column: ConvertedColumn, recordCount: number): StoreValue[] {
+    switch (column.typeId) {
+        case 'boolean':
+            return Array.from(column.states, (state) => (state === STATE_NULL ? null : state === STATE_VALUE));
+        case 'numeric': {
+            let bigIntIndex = 0;
+            return Array.from(column.states, (state, index) => {
+                if (state === STATE_NULL) return null;
+                return state === STATE_VALUE ? (column.numbers[index] ?? null) : (column.bigInts[bigIntIndex++] ?? null);
+            });
+        }
+        case 'temporal':
+            return Array.from(column.states, (state, index) => (state === STATE_NULL ? null : new Date(column.milliseconds[index] ?? NaN)));
+        case 'text':
+            return column.values;
+        case 'unknown':
+            return Array.from({ length: recordCount }, () => null);
+    }
+}
+
+// The stream's bytes in slices the Rust reader can take, as UTF-8. The stream may not be tied to the signal, so an abort
+// cancels the read rather than waiting for the next piece, and the read then rejects with the signal's reason.
+async function* readSlices(stream: ReadableStream<Uint8Array>, transcoder: Utf8Transcoder | undefined, abortSignal: AbortSignal): AsyncGenerator<Uint8Array, void, undefined> {
+    const reader = stream.getReader();
+    const cancelRead = (): void => {
+        ignoreErrors(() => void reader.cancel(abortSignal.reason));
+    };
+    abortSignal.addEventListener('abort', cancelRead, { once: true });
+    try {
+        let result = await reader.read();
+        while (!result.done) {
+            abortSignal.throwIfAborted();
+            const bytes = transcoder == null ? result.value : transcoder.transcode(result.value);
+            for (let sliceStart = 0; sliceStart < bytes.length; sliceStart += MAX_SLICE_BYTE_COUNT) yield bytes.subarray(sliceStart, sliceStart + MAX_SLICE_BYTE_COUNT);
+            result = await reader.read();
+        }
+        abortSignal.throwIfAborted();
+        if (transcoder != null) yield transcoder.finish();
+    } finally {
+        abortSignal.removeEventListener('abort', cancelRead);
+        reader.releaseLock();
+    }
+}
+
+// What a reader counted, once the read has ended.
+function buildSummary(reader: RustModule.RecordAuditor | RustModule.RecordConverter): ParseStreamSummary {
+    return {
+        byteCount: reader.byteCount,
+        commentLineCount: 0, // Comments are not read, as csv-parse is set up in 'dpuse-tool-adaltas-csv-parser'.
+        emptyLineCount: reader.emptyLineCount,
+        issueCount: reader.issueCount,
+        issues: takeIssues(reader),
+        lineCount: reader.lineCount,
+        nonUniformRecordCount: reader.nonUniformRecordCount,
+        recordCount: reader.recordCount,
+        replacementCharacterCount: reader.replacementCharacterCount
+    };
+}
+
+// A column worked out from another holds the units of its numbers. Any other is read as its audited type.
+function buildColumnKind(columnConfig: ColumnReadingConfig): number {
+    if (columnConfig.derivedFromColumnIndex != null) return COLUMN_KINDS.unit;
+    const { blankValuesAreEmpty, dataSubtypeId, dataTypeId, dateOrderId, decimalSeparatorId, nullWordsAreEmpty } = columnConfig;
+    let kind: number = COLUMN_KINDS[dataTypeId];
+    if (dataSubtypeId === 'integer' || dataSubtypeId === 'bigint') kind |= WHOLE_NUMBER_FLAG;
+    if (decimalSeparatorId != null) kind |= DECIMAL_SEPARATOR_FLAGS[decimalSeparatorId];
+    if (dateOrderId != null) kind |= DATE_ORDER_FLAGS[dateOrderId];
+    if (blankValuesAreEmpty === true) kind |= BLANK_VALUES_ARE_EMPTY_FLAG;
+    if (nullWordsAreEmpty === true) kind |= NULL_WORDS_ARE_EMPTY_FLAG;
+    return kind;
+}
+
+// Takes each column's parts out of the batch, which is freed once read. Only text is built value by value.
+function unpackConvertedBatch(batch: RustModule.ConvertedBatch, columnConfigs: ColumnReadingConfig[]): ConvertedRecordsChunk {
+    const { recordCount } = batch;
+    const columns = columnConfigs.map((columnConfig, columnIndex): ConvertedColumn => {
+        const typeId = columnConfig.derivedFromColumnIndex == null ? columnConfig.dataTypeId : 'string';
+        switch (typeId) {
+            case 'boolean':
+                return { states: batch.takeStates(columnIndex), typeId };
+            case 'numeric':
+                return { bigInts: batch.takeBigInts(columnIndex), numbers: batch.takeNumbers(columnIndex), states: batch.takeStates(columnIndex), typeId };
+            case 'temporal':
+                return { milliseconds: batch.takeNumbers(columnIndex), states: batch.takeStates(columnIndex), typeId };
+            case 'string': {
+                const states = batch.takeStates(columnIndex);
+                const text = batch.takeText(columnIndex);
+                const textEnds = batch.takeTextEnds(columnIndex);
+                let valueStart = 0;
+                const values = Array.from(states, (state, index) => {
+                    const valueEnd = textEnds[index] ?? valueStart;
+                    const value = state === STATE_NULL ? null : text.slice(valueStart, valueEnd);
+                    valueStart = valueEnd;
+                    return value;
+                });
+                return { typeId: 'text', values };
+            }
+            case 'unknown':
+                return { typeId };
+        }
+    });
+    batch.free();
+    return { columns, recordCount };
+}
+
 // The Rust reader splits on one byte, so a delimiter the user typed must be one ASCII character. Anything longer is
 // refused rather than cut to its first character, which would read the item wrongly.
 function convertDelimiterToByte(delimiter: ValueDelimiterId): number {
@@ -283,7 +511,7 @@ async function constructUtf8Transcoder(encodingId: string, toolConfigs: ToolConf
 // The issues the reader kept, each with the wording csv-parse gives the same problem, because the app shows its own
 // text only for the ids it knows. A record left out is a warning, because the records after it are still read. A quote
 // never closed is an error, because it takes in the rest of the text, so nothing after it is read.
-function takeIssues(recordReader: RustModule.RecordReader): SampleIssue[] {
+function takeIssues(recordReader: RustModule.RecordAuditor | RustModule.RecordConverter | RustModule.RecordReader): SampleIssue[] {
     const recordIssues = recordReader.takeIssues() as RecordIssue[];
     return recordIssues.map(({ endLineNumber, fieldNumber, id, lineNumber, value }) => ({
         endLineNumber,

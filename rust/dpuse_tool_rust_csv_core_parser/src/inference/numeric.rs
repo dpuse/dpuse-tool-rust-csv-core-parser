@@ -150,6 +150,12 @@ pub fn classify_numeric_value(trimmed_value: &str) -> Option<NumericClassificati
     })
 }
 
+/// Reads only a value's units: its currency as written, if it has one, and whether it is a percentage. None when the
+/// value is not a number.
+pub fn read_numeric_units(trimmed_value: &str) -> Option<(Option<&'static str>, UnitsId)> {
+    read_number(trimmed_value, None).map(|reading| (reading.currency_symbol_id, reading.units_id))
+}
+
 /// Measures a value as one reading of its separator would have it, for a column that has not settled which yet.
 pub fn measure_numeric_value(trimmed_value: &str, decimal_separator_id: DecimalSeparatorId) -> Option<NumericMeasure> {
     read_number(trimmed_value, Some(decimal_separator_id)).map(|reading| construct_numeric_measure(&reading))
