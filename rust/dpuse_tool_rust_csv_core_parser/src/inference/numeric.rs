@@ -353,7 +353,11 @@ fn read_separated_number(
 
     let point = if has_fraction { "." } else { "" };
     let (exponent_mark, exponent_digits) = exponent_index.map_or(("", ""), |index| ("e", &trimmed_value[index + 1..]));
-    let normalized_number = format!("{}{whole_text}{point}{separated_text}{exponent_mark}{exponent_digits}", &trimmed_value[..digits_start]);
+    // Joined a part at a time, because 'format!' is several times slower and this runs for every such value of a file.
+    let mut normalized_number = String::with_capacity(trimmed_value.len());
+    for part in [&trimmed_value[..digits_start], whole_text, point, separated_text, exponent_mark, exponent_digits] {
+        normalized_number.push_str(part);
+    }
     let numeric_value = normalized_number.parse::<f64>().ok().filter(|value| value.is_finite())?; // Too large to be a number, which the other steps turn away.
     Some(NumberReading {
         currency_symbol_id: None,
@@ -932,12 +936,17 @@ fn build_number_format_id(reading: &NumberReading) -> String {
     if reading.has_trailing_minus { format!("{format_id}-") } else { format_id }
 }
 
-// A plain number has no decoration, so its format is its digits and its '.'.
+// A plain number has no decoration, so its format is its digits and its '.'. Written into one string, because this
+// runs for every number of a file, and 'format!' with a string for each side of the '.' is several times slower.
 fn build_plain_number_format_id(written_length: usize, fraction_digit_count: usize) -> String {
     if fraction_digit_count == 0 {
         return "9".repeat(written_length);
     }
-    format!("{}.{}", "9".repeat(written_length - fraction_digit_count - 1), "9".repeat(fraction_digit_count))
+    let mut format_id = String::with_capacity(written_length);
+    format_id.extend(std::iter::repeat_n('9', written_length - fraction_digit_count - 1));
+    format_id.push('.');
+    format_id.extend(std::iter::repeat_n('9', fraction_digit_count));
+    format_id
 }
 
 // Each digit becomes a '9' and every kind of space a plain one. Digits in other scripts were made ASCII before this.
