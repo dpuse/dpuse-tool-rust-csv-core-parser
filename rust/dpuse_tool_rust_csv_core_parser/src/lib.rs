@@ -585,15 +585,24 @@ impl RecordReader {
         });
     }
 
+    // A value is almost always valid UTF-8, which 'from_utf8' checks many bytes at a time. 'from_utf8_lossy' checks a
+    // byte at a time, so it only converts a value that is not.
     fn complete_value(&mut self) {
-        let value = String::from_utf8_lossy(&self.field_bytes);
+        let lossy_value;
+        let value: &str = match std::str::from_utf8(&self.field_bytes) {
+            Ok(value) => value,
+            Err(_) => {
+                lossy_value = String::from_utf8_lossy(&self.field_bytes).into_owned();
+                &lossy_value
+            }
+        };
         if value.is_ascii() {
             self.batch_text_length += value.len() as u32;
         } else {
             self.batch_text_length += value.encode_utf16().count() as u32;
             self.replacement_character_count += value.matches(REPLACEMENT_CHARACTER).count() as u32;
         }
-        self.batch.text.push_str(&value);
+        self.batch.text.push_str(value);
         self.batch.value_ends.push(self.batch_text_length);
         self.batch.value_quoted.push(u8::from(self.is_field_quoted));
         self.field_bytes.clear();
