@@ -163,7 +163,7 @@ The dependency tree below shows how each package in the table above is reached �
 
 #### JavaScript
 
-- **[@dpuse/dpuse-shared](https://github.com/dpuse/dpuse-shared)** 1.0.288 — this month: 2026-12-23
+- **[@dpuse/dpuse-shared](https://github.com/dpuse/dpuse-shared)** 1.0.288 — this month: 2026-12-23 → latest: 1.0.289 — this month: 2026-12-23 ❗
     - **[valibot](https://github.com/open-circle/valibot)** 1.6.0 — this month: 2026-12-04
 
 #### Rust
@@ -234,17 +234,17 @@ This report is updated with each release, from the bundle the release builds, us
 
 _Note: Sonda's Vite reports currently exclude CSS files, since Vite does not generate source maps for CSS._
 
-| Chunk/Module/File                                                     | Composition                                                                                    |
-| :-------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------- |
-| **All 2 files**                                                       | 195.2&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;71.4&nbsp;kB                                               |
-| **dist/dpuse_tool_rust_csv_core_parser-j-LCqdVG.js**                  | 162.1&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;63.8&nbsp;kB&nbsp;·&nbsp;83.0%&nbsp;of&nbsp;the&nbsp;build |
-| &nbsp;&nbsp;&nbsp;&nbsp;(Rust WebAssembly as base64, 108.7 kB binary) | `██████████████████░░`&nbsp;89.5%&nbsp;·&nbsp;145.0&nbsp;kB                                    |
-| &nbsp;&nbsp;&nbsp;&nbsp;wasm → ….js                                   | `██░░░░░░░░░░░░░░░░░░`&nbsp;9.6%&nbsp;·&nbsp;15.6&nbsp;kB                                      |
-| &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `░░░░░░░░░░░░░░░░░░░░`&nbsp;0.9%&nbsp;·&nbsp;1.4&nbsp;kB                                       |
-| **dist/dpuse-tool-rust-csv-core-parser.es.js**                        | 33.1&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;7.6&nbsp;kB&nbsp;·&nbsp;17.0%&nbsp;of&nbsp;the&nbsp;build   |
-| &nbsp;&nbsp;&nbsp;&nbsp;@dpuse/dpuse-shared → dist/dpuse-shared.es.js | `███████████████░░░░░`&nbsp;76.6%&nbsp;·&nbsp;25.4&nbsp;kB                                     |
-| &nbsp;&nbsp;&nbsp;&nbsp;src → index.ts                                | `███░░░░░░░░░░░░░░░░░`&nbsp;13.6%&nbsp;·&nbsp;4.5&nbsp;kB                                      |
-| &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `██░░░░░░░░░░░░░░░░░░`&nbsp;9.8%&nbsp;·&nbsp;3.2&nbsp;kB                                       |
+| Chunk/Module/File                                                     | Composition                                                                                     |
+| :-------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------- |
+| **All 2 files**                                                       | 631.0&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;254.2&nbsp;kB                                               |
+| **dist/dpuse_tool_rust_csv_core_parser-BiSZ5FVr.js**                  | 593.8&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;245.5&nbsp;kB&nbsp;·&nbsp;94.1%&nbsp;of&nbsp;the&nbsp;build |
+| &nbsp;&nbsp;&nbsp;&nbsp;(Rust WebAssembly as base64, 427.4 kB binary) | `███████████████████░`&nbsp;96.0%&nbsp;·&nbsp;569.9&nbsp;kB                                     |
+| &nbsp;&nbsp;&nbsp;&nbsp;wasm → ….js                                   | `█░░░░░░░░░░░░░░░░░░░`&nbsp;3.7%&nbsp;·&nbsp;22.2&nbsp;kB                                       |
+| &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `░░░░░░░░░░░░░░░░░░░░`&nbsp;0.3%&nbsp;·&nbsp;1.8&nbsp;kB                                        |
+| **dist/dpuse-tool-rust-csv-core-parser.es.js**                        | 37.1&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;8.7&nbsp;kB&nbsp;·&nbsp;5.9%&nbsp;of&nbsp;the&nbsp;build     |
+| &nbsp;&nbsp;&nbsp;&nbsp;@dpuse/dpuse-shared → dist/dpuse-shared.es.js | `██████████████░░░░░░`&nbsp;68.4%&nbsp;·&nbsp;25.4&nbsp;kB                                      |
+| &nbsp;&nbsp;&nbsp;&nbsp;src → index.ts                                | `████░░░░░░░░░░░░░░░░`&nbsp;22.1%&nbsp;·&nbsp;8.2&nbsp;kB                                       |
+| &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `██░░░░░░░░░░░░░░░░░░`&nbsp;9.6%&nbsp;·&nbsp;3.6&nbsp;kB                                        |
 
 Bars show each row's share of its output file.
 
