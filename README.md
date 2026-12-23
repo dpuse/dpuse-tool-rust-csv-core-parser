@@ -238,14 +238,14 @@ _Note: Sonda's Vite reports currently exclude CSS files, since Vite does not gen
 
 | Chunk/Module/File                                                     | Composition                                                                                     |
 | :-------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------- |
-| **All 2 files**                                                       | 631.7&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;254.0&nbsp;kB                                               |
-| **dist/dpuse_tool_rust_csv_core_parser-DEiGiUs8.js**                  | 594.6&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;245.3&nbsp;kB&nbsp;·&nbsp;94.1%&nbsp;of&nbsp;the&nbsp;build |
-| &nbsp;&nbsp;&nbsp;&nbsp;(Rust WebAssembly as base64, 427.9 kB binary) | `███████████████████░`&nbsp;96.0%&nbsp;·&nbsp;570.6&nbsp;kB                                     |
-| &nbsp;&nbsp;&nbsp;&nbsp;wasm → ….js                                   | `█░░░░░░░░░░░░░░░░░░░`&nbsp;3.7%&nbsp;·&nbsp;22.2&nbsp;kB                                       |
+| **All 2 files**                                                       | 634.4&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;255.0&nbsp;kB                                               |
+| **dist/dpuse_tool_rust_csv_core_parser-BJeq5zT-.js**                  | 597.0&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;246.2&nbsp;kB&nbsp;·&nbsp;94.1%&nbsp;of&nbsp;the&nbsp;build |
+| &nbsp;&nbsp;&nbsp;&nbsp;(Rust WebAssembly as base64, 429.5 kB binary) | `███████████████████░`&nbsp;95.9%&nbsp;·&nbsp;572.8&nbsp;kB                                     |
+| &nbsp;&nbsp;&nbsp;&nbsp;wasm → ….js                                   | `█░░░░░░░░░░░░░░░░░░░`&nbsp;3.8%&nbsp;·&nbsp;22.4&nbsp;kB                                       |
 | &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `░░░░░░░░░░░░░░░░░░░░`&nbsp;0.3%&nbsp;·&nbsp;1.8&nbsp;kB                                        |
-| **dist/dpuse-tool-rust-csv-core-parser.es.js**                        | 37.1&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;8.7&nbsp;kB&nbsp;·&nbsp;5.9%&nbsp;of&nbsp;the&nbsp;build     |
-| &nbsp;&nbsp;&nbsp;&nbsp;@dpuse/dpuse-shared → dist/dpuse-shared.es.js | `██████████████░░░░░░`&nbsp;68.4%&nbsp;·&nbsp;25.4&nbsp;kB                                      |
-| &nbsp;&nbsp;&nbsp;&nbsp;src → index.ts                                | `████░░░░░░░░░░░░░░░░`&nbsp;22.1%&nbsp;·&nbsp;8.2&nbsp;kB                                       |
+| **dist/dpuse-tool-rust-csv-core-parser.es.js**                        | 37.4&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;8.8&nbsp;kB&nbsp;·&nbsp;5.9%&nbsp;of&nbsp;the&nbsp;build     |
+| &nbsp;&nbsp;&nbsp;&nbsp;@dpuse/dpuse-shared → dist/dpuse-shared.es.js | `██████████████░░░░░░`&nbsp;67.8%&nbsp;·&nbsp;25.4&nbsp;kB                                      |
+| &nbsp;&nbsp;&nbsp;&nbsp;src → index.ts                                | `█████░░░░░░░░░░░░░░░`&nbsp;22.6%&nbsp;·&nbsp;8.5&nbsp;kB                                       |
 | &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `██░░░░░░░░░░░░░░░░░░`&nbsp;9.6%&nbsp;·&nbsp;3.6&nbsp;kB                                        |
 
 Bars show each row's share of its output file.
