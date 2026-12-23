@@ -1,0 +1,794 @@
+//! What a column of values is, as `columnTally.ts` works it out: each value is classified and counted, and once every
+//! value has been counted the column settles how it reads ambiguous values and takes its type.
+//!
+//! The TypeScript keeps a profile of the column beside its tally, for the figures an audit shows: distinct values,
+//! sizes, samples, edges and histograms. Only what the tally itself reads from the profile is kept here: how each
+//! distinct value was classified, how many distinct values there are, and whether any number has a fraction.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
+
+use super::classification::{ValueClassification, build_text_format_id, classify_trimmed_value, is_definite_null_value};
+use super::numeric::{NumericMeasure, NumericValue, UnitsId, measure_numeric_value};
+use super::temporal::swap_day_and_month_parts;
+use super::text_formats::{TEXT_FORMAT_IDS, TextFormatId, is_text_format_value};
+use super::{DataTypeId, DateOrderId, DecimalSeparatorId, TypeKey, trim, utf16_length};
+
+// ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// How the user's locale writes numbers and dates, which settles a column whose values prove neither way. The
+/// TypeScript asks the browser. Here the caller says, because WebAssembly cannot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ColumnLocale {
+    pub date_order_id: DateOrderId,
+    pub decimal_separator_id: DecimalSeparatorId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FormatIssueId {
+    BooleanPairMixed,
+    CurrencyMixed,
+    DateOrderMixed,
+    DateOrderUnproven,
+    DecimalSeparatorMixed,
+    DecimalSeparatorUnproven,
+    DecimalSeparatorWeaklyProven,
+    PercentageMixed,
+    ScientificNotationMixed,
+}
+
+impl FormatIssueId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FormatIssueId::BooleanPairMixed => "booleanPairMixed",
+            FormatIssueId::CurrencyMixed => "currencyMixed",
+            FormatIssueId::DateOrderMixed => "dateOrderMixed",
+            FormatIssueId::DateOrderUnproven => "dateOrderUnproven",
+            FormatIssueId::DecimalSeparatorMixed => "decimalSeparatorMixed",
+            FormatIssueId::DecimalSeparatorUnproven => "decimalSeparatorUnproven",
+            FormatIssueId::DecimalSeparatorWeaklyProven => "decimalSeparatorWeaklyProven",
+            FormatIssueId::PercentageMixed => "percentageMixed",
+            FormatIssueId::ScientificNotationMixed => "scientificNotationMixed",
+        }
+    }
+}
+
+/// What the audit found for one column. A field the TypeScript leaves undefined is None.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnSummary {
+    pub blank_value_count: u64,                        // Void values written as an empty quoted value or as only spaces.
+    pub data_subtype_id: Option<&'static str>,         // Such as 'integer', 'dateTime', 'plain' or 'email'.
+    pub data_type_id: DataTypeId,
+    pub date_order_id: Option<DateOrderId>,
+    pub decimal_separator_id: Option<DecimalSeparatorId>,
+    pub empty_value_count: u64,                        // Records with nothing at all in the column.
+    pub format_issue_ids: Option<Vec<FormatIssueId>>,  // None when the column's format was not checked.
+    pub inference_counts: Vec<(&'static str, u64)>,    // By type key, in the order each was first counted.
+    pub invalid_value_count: Option<u64>,
+    pub is_categorical: Option<bool>,                  // None for a text column with too few values to tell.
+    pub null_value_count: u64,
+    pub null_word_value_count: Option<u64>,            // Only for a text column, which keeps null words as values.
+    pub valid_distinct_value_count: Option<u64>,       // Of a text column only. None once it has more distinct values than are kept.
+    pub valid_formats: Vec<(String, u64)>,
+    pub valid_value_count: u64,
+}
+
+pub struct ColumnTally {
+    counts: TallyCounts,
+    profile: ColumnProfile,
+}
+
+// The key formats are counted under until the column's type is known: the type key of the value, or 'temporal' for a
+// date whose day and month the column settled.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FormatGroup {
+    Temporal,
+    Type(TypeKey),
+}
+
+// Counts by text, in the order each text was first counted.
+#[derive(Default)]
+struct OrderedCounts {
+    entries: Vec<(String, u64)>,
+    indexes: HashMap<String, usize>,
+}
+
+struct AmbiguousNumberFormat {
+    count: u64,
+    format_id: String,
+    separator_id: DecimalSeparatorId,
+}
+
+struct CompactTemporalFormat {
+    count: u64,
+    format: &'static str,
+    type_key: TypeKey,
+}
+
+struct TextFormatCount {
+    match_count: u64,
+    miss_count: u64,
+    text_format_id: TextFormatId,
+}
+
+struct TallyCounts {
+    ambiguous_date_format_counts: OrderedCounts, // By month first format, until the column settles the order.
+    ambiguous_number_formats: Vec<AmbiguousNumberFormat>, // By format, until the column settles the separator.
+    ambiguous_number_format_indexes: HashMap<String, usize>,
+    blank_value_count: u64,
+    boolean_pair_ids: Vec<&'static str>,
+    compact_temporal_formats: Vec<CompactTemporalFormat>, // Whole numbers that read as compact dates, such as '20260101', by format.
+    day_first_count: u64,
+    decimal_comma_count: u64,
+    decimal_point_count: u64,
+    format_counts: Vec<(FormatGroup, OrderedCounts)>, // Until the column's type is known, so only its valid values' formats are kept.
+    inference_counts: Vec<(&'static str, u64)>,
+    leading_zero_value_count: u64,
+    month_first_count: u64,
+    null_value_count: u64, // Words such as 'NULL', which are no value in any column. Null words join them once the column is known not to be text.
+    null_word_counts: OrderedCounts, // By the value as written. Values only if the column is text.
+    percentage_value_count: u64,
+    plain_number_value_count: u64, // Numbers with no percent sign.
+    scientific_value_count: u64,
+    text_format_counts: Vec<TextFormatCount>, // The text subtypes the column could still take.
+    unit_ids: Vec<&'static str>,              // A currency as written, such as 'USD' or '€', or '%'.
+    value_count: u64,                         // Values that are not void.
+}
+
+// What the tally reads from the column's profile.
+struct ColumnProfile {
+    classifications: HashMap<Box<str>, ValueClassification>, // By distinct value, so a value seen again is not classified again, which is most of an audit's work.
+    hasher: RandomState,
+    has_unkept_value: bool, // Set once the column has more distinct values than are kept. They are then no longer counted.
+    long_value_hashes: HashSet<u64>, // A long value is counted by a hash, not kept.
+    separator_has_fractional_value: [bool; 2], // By separator, of the numbers that read two ways.
+    shared_has_fractional_value: bool,         // Of the numbers that read one way only.
+}
+
+// ── Constants ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const MIN_INFERENCE_THRESHOLD: f64 = 0.7; // 70% of a column's values, void ones left out, must fit its type.
+const MIN_TEXT_FORMAT_THRESHOLD: f64 = 0.95; // 95% of a column's values, void ones left out, must fit a text subtype.
+const MIN_TEXT_FORMAT_MISS_COUNT: u64 = 100; // Values that must fail a text subtype before it is dropped, so a few early typos cannot rule it out.
+const MAX_FORMAT_COUNT: usize = 1000; // Formats kept per column, so text such as identifiers cannot fill memory.
+const OTHER_FORMATS_ID: &str = "…"; // Counts every value whose format came after the limit.
+const CATEGORY_NAME_ENDINGS: [&str; 10] = ["category", "class", "code", "flag", "grade", "group", "level", "state", "status", "type"]; // How a column of categories is often named.
+const MIN_CATEGORICAL_VALUE_COUNT: u64 = 20; // Fewer values than this say too little about a column.
+const MAX_CATEGORY_DISTINCT_SHARE: f64 = 0.05; // A column of categories has no more distinct values than this share of its values.
+const MAX_NAMED_CATEGORY_DISTINCT_SHARE: f64 = 0.2; // The same, for a column named as categories are.
+const MAX_KEPT_VALUE_COUNT: usize = 4000; // Distinct values kept per column, so an audit never holds a whole column in memory.
+const MAX_COUNTED_VALUE_SIZE: usize = 100; // Longer values are counted by a hash rather than kept, for the same reason.
+const MAX_ARRAY_INDEX: u64 = 4_294_967_294; // The largest whole number JavaScript treats as a position when it is a key.
+const PERCENT_UNIT_ID: &str = "%";
+
+// ── Actions ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+impl Default for ColumnTally {
+    fn default() -> ColumnTally {
+        ColumnTally::new()
+    }
+}
+
+impl ColumnTally {
+    pub fn new() -> ColumnTally {
+        ColumnTally {
+            counts: TallyCounts {
+                ambiguous_date_format_counts: OrderedCounts::default(),
+                ambiguous_number_formats: Vec::new(),
+                ambiguous_number_format_indexes: HashMap::new(),
+                blank_value_count: 0,
+                boolean_pair_ids: Vec::new(),
+                compact_temporal_formats: Vec::new(),
+                day_first_count: 0,
+                decimal_comma_count: 0,
+                decimal_point_count: 0,
+                format_counts: Vec::new(),
+                inference_counts: Vec::new(),
+                leading_zero_value_count: 0,
+                month_first_count: 0,
+                null_value_count: 0,
+                null_word_counts: OrderedCounts::default(),
+                percentage_value_count: 0,
+                plain_number_value_count: 0,
+                scientific_value_count: 0,
+                text_format_counts: TEXT_FORMAT_IDS.iter().map(|&text_format_id| TextFormatCount { match_count: 0, miss_count: 0, text_format_id }).collect(),
+                unit_ids: Vec::new(),
+                value_count: 0,
+            },
+            profile: ColumnProfile {
+                classifications: HashMap::new(),
+                hasher: RandomState::new(),
+                has_unkept_value: false,
+                long_value_hashes: HashSet::new(),
+                separator_has_fractional_value: [false; 2],
+                shared_has_fractional_value: false,
+            },
+        }
+    }
+
+    /// Counts one value of the column. None is a value the record does not have at all, which is counted once the
+    /// column is complete, from the number of records. A value counted before takes the classification kept for it,
+    /// because classifying is most of the work.
+    pub fn tally_value(&mut self, value: Option<&str>) {
+        let Some(value) = value else {
+            return;
+        };
+        let trimmed_value = trim(value);
+        if let Some(classification) = self.profile.classifications.get(trimmed_value) {
+            self.counts.tally_classified_value(trimmed_value, classification);
+            return;
+        }
+        let Some(classification) = classify_trimmed_value(trimmed_value) else {
+            if trimmed_value.is_empty() {
+                self.counts.blank_value_count += 1;
+            } else if is_definite_null_value(trimmed_value) {
+                self.counts.null_value_count += 1; // A word such as 'NULL' is no value even in text.
+            } else {
+                self.counts.null_word_counts.increase(value, 1);
+            }
+            return;
+        };
+        self.counts.tally_classified_value(trimmed_value, &classification);
+        self.profile.profile_new_value(trimmed_value, classification);
+    }
+
+    /// Settles how the column reads ambiguous values, then chooses its type. 'label' is the column's name, which can
+    /// support its holding categories. 'data_record_count' is how many records the column was read from.
+    pub fn complete(mut self, locale: ColumnLocale, label: &str, data_record_count: u64) -> ColumnSummary {
+        let mut summary = ColumnSummary {
+            blank_value_count: self.counts.blank_value_count,
+            data_subtype_id: None,
+            data_type_id: DataTypeId::Unknown,
+            date_order_id: None,
+            decimal_separator_id: None,
+            empty_value_count: 0,
+            format_issue_ids: None,
+            inference_counts: Vec::new(),
+            invalid_value_count: None,
+            is_categorical: None,
+            null_value_count: 0,
+            null_word_value_count: None,
+            valid_distinct_value_count: None,
+            valid_formats: Vec::new(),
+            valid_value_count: 0,
+        };
+        let counts = &mut self.counts;
+        counts.settle_decimal_separator(&mut summary, locale);
+        counts.settle_date_order(&mut summary, locale);
+        counts.settle_compact_temporal_values();
+        let text_format_id = counts.apply_column_type(&mut summary, &self.profile);
+        if matches!(summary.data_type_id, DataTypeId::Boolean | DataTypeId::Numeric | DataTypeId::Temporal) {
+            summary.format_issue_ids.get_or_insert_with(Vec::new); // Checked and clear, unlike a column whose format was not checked.
+        }
+        if summary.data_type_id == DataTypeId::String {
+            counts.add_null_words(&mut summary, &mut self.profile);
+        } else {
+            counts.null_value_count += counts.null_word_counts.total();
+        }
+        summary.valid_formats = counts.settle_formats(summary.data_type_id);
+        summary.inference_counts = std::mem::take(&mut counts.inference_counts);
+        summary.valid_value_count = counts.value_count - summary.invalid_value_count.unwrap_or(0);
+        summary.null_value_count = counts.null_value_count;
+        // Whatever is left has no value in the item, including records too short to reach the column.
+        summary.empty_value_count = data_record_count.saturating_sub(counts.value_count + counts.blank_value_count + counts.null_value_count);
+        if summary.data_type_id == DataTypeId::String && text_format_id.is_none() && !self.profile.has_unkept_value {
+            summary.valid_distinct_value_count = Some((self.profile.classifications.len() + self.profile.long_value_hashes.len()) as u64);
+        }
+        summary.is_categorical = determine_is_categorical(&summary, text_format_id, label);
+        summary
+    }
+}
+
+// ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+// ── Counting
+
+impl TallyCounts {
+    fn tally_classified_value(&mut self, trimmed_value: &str, classification: &ValueClassification) {
+        self.value_count += 1;
+        match classification.date_order_id {
+            Some(DateOrderId::DayFirst) => self.day_first_count += 1,
+            Some(DateOrderId::MonthFirst) => self.month_first_count += 1,
+            None => {}
+        }
+        match classification.decimal_separator_id {
+            Some(DecimalSeparatorId::Comma) => self.decimal_comma_count += 1,
+            Some(DecimalSeparatorId::Point) => self.decimal_point_count += 1,
+            None => {}
+        }
+        self.count_compact_temporal_value(classification);
+        self.tally_value_style(classification);
+        self.tally_text_formats(trimmed_value, classification.type_key);
+
+        let type_key = classification.type_key;
+        let Some(format_id) = classification.format_id.as_deref() else {
+            increase_inference_count(&mut self.inference_counts, type_key.as_str(), 1);
+            return;
+        };
+        if !classification.is_ambiguous {
+            increase_inference_count(&mut self.inference_counts, type_key.as_str(), 1);
+            self.increase_format_count(FormatGroup::Type(type_key), format_id, 1);
+        } else if let Some(separator_id) = classification.ambiguous_separator_id {
+            // Whether it is whole or decimal depends on how its column reads its separator.
+            match self.ambiguous_number_format_indexes.get(format_id) {
+                Some(&index) => self.ambiguous_number_formats[index].count += 1,
+                None => {
+                    self.ambiguous_number_format_indexes.insert(format_id.to_string(), self.ambiguous_number_formats.len());
+                    self.ambiguous_number_formats.push(AmbiguousNumberFormat { count: 1, format_id: format_id.to_string(), separator_id });
+                }
+            }
+        } else {
+            increase_inference_count(&mut self.inference_counts, type_key.as_str(), 1);
+            self.ambiguous_date_format_counts.increase(format_id, 1);
+        }
+    }
+
+    // A number with a date is a compact date, such as '20260101'.
+    fn count_compact_temporal_value(&mut self, classification: &ValueClassification) {
+        let (Some(_), Some(temporal_result)) = (classification.numeric_measure, classification.temporal_result) else {
+            return;
+        };
+        match self.compact_temporal_formats.iter_mut().find(|compact_format| compact_format.format == temporal_result.format) {
+            Some(compact_format) => compact_format.count += 1,
+            None => self.compact_temporal_formats.push(CompactTemporalFormat { count: 1, format: temporal_result.format, type_key: temporal_result.subtype.type_key() }),
+        }
+    }
+
+    // How a value is written, for the checks that call a column unclear.
+    fn tally_value_style(&mut self, classification: &ValueClassification) {
+        if let Some(boolean_pair_id) = classification.boolean_pair_id
+            && !self.boolean_pair_ids.contains(&boolean_pair_id)
+        {
+            self.boolean_pair_ids.push(boolean_pair_id);
+        }
+        if classification.has_leading_zero {
+            self.leading_zero_value_count += 1;
+        }
+        if classification.is_scientific {
+            self.scientific_value_count += 1;
+        }
+        let is_percentage = classification.units_id == Some(UnitsId::Percentage);
+        let unit_id = if is_percentage { Some(PERCENT_UNIT_ID) } else { classification.currency_symbol_id };
+        if let Some(unit_id) = unit_id
+            && !self.unit_ids.contains(&unit_id)
+        {
+            self.unit_ids.push(unit_id);
+        }
+        if is_percentage {
+            self.percentage_value_count += 1;
+        } else if classification.units_id.is_some() {
+            self.plain_number_value_count += 1;
+        }
+    }
+
+    // A value counts against every text subtype it does not fit. A subtype drops out once too many values have failed
+    // it to reach the threshold, so a column of names stops being checked within its first values.
+    fn tally_text_formats(&mut self, trimmed_value: &str, type_key: TypeKey) {
+        if self.text_format_counts.is_empty() {
+            return;
+        }
+        let is_text = type_key == TypeKey::StringPlain;
+        let is_number = type_key.data_type() == DataTypeId::Numeric;
+        let max_miss_count = self.value_count as f64 * (1.0 - MIN_TEXT_FORMAT_THRESHOLD);
+        self.text_format_counts.retain_mut(|counts| {
+            let is_checkable = is_text || (is_number && counts.text_format_id.is_digit_format());
+            if is_checkable && is_text_format_value(trimmed_value, counts.text_format_id) {
+                counts.match_count += 1;
+                return true;
+            }
+            counts.miss_count += 1;
+            !(counts.miss_count > MIN_TEXT_FORMAT_MISS_COUNT && counts.miss_count as f64 > max_miss_count)
+        });
+    }
+
+    fn increase_format_count(&mut self, format_group: FormatGroup, format_id: &str, count: u64) {
+        let index = match self.format_counts.iter().position(|(group, _)| *group == format_group) {
+            Some(index) => index,
+            None => {
+                self.format_counts.push((format_group, OrderedCounts::default()));
+                self.format_counts.len() - 1
+            }
+        };
+        self.format_counts[index].1.increase_limited(format_id, count);
+    }
+}
+
+fn increase_inference_count(inference_counts: &mut Vec<(&'static str, u64)>, type_key: &'static str, count: u64) {
+    match inference_counts.iter_mut().find(|(key, _)| *key == type_key) {
+        Some(entry) => entry.1 += count,
+        None => inference_counts.push((type_key, count)),
+    }
+}
+
+impl OrderedCounts {
+    fn increase(&mut self, key: &str, count: u64) {
+        match self.indexes.get(key) {
+            Some(&index) => self.entries[index].1 += count,
+            None => {
+                self.indexes.insert(key.to_string(), self.entries.len());
+                self.entries.push((key.to_string(), count));
+            }
+        }
+    }
+
+    // A format that is new once the limit is reached is counted with the others.
+    fn increase_limited(&mut self, format_id: &str, count: u64) {
+        let is_over_limit = self.entries.len() >= MAX_FORMAT_COUNT && !self.indexes.contains_key(format_id);
+        self.increase(if is_over_limit { OTHER_FORMATS_ID } else { format_id }, count);
+    }
+
+    fn total(&self) -> u64 {
+        self.entries.iter().map(|(_, count)| count).sum()
+    }
+
+    // The order JavaScript lists an object's keys in: those that are whole numbers first, lowest first, then the rest in
+    // the order they were added. A format such as '999' is such a key, and the order decides which formats are past the
+    // limit when formats are counted again.
+    fn entries_in_key_order(&self) -> Vec<&(String, u64)> {
+        let mut index_entries: Vec<(u64, &(String, u64))> = Vec::new();
+        let mut other_entries: Vec<&(String, u64)> = Vec::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            match read_array_index(&entry.0) {
+                Some(array_index) => index_entries.push((array_index, entry)),
+                None => other_entries.push(entry),
+            }
+        }
+        index_entries.sort_by_key(|(array_index, _)| *array_index);
+        index_entries.into_iter().map(|(_, entry)| entry).chain(other_entries).collect()
+    }
+}
+
+// A whole number written with no sign and no leading zero, small enough for JavaScript to treat as a position.
+fn read_array_index(key: &str) -> Option<u64> {
+    let is_written_as_index = !key.is_empty() && key.len() <= 10 && key.bytes().all(|byte| byte.is_ascii_digit()) && (key.len() == 1 || !key.starts_with('0'));
+    if is_written_as_index { key.parse::<u64>().ok().filter(|array_index| *array_index <= MAX_ARRAY_INDEX) } else { None }
+}
+
+// ── Profile
+
+impl ColumnProfile {
+    // A value not counted before. Its numbers extend what is known of the column's fractions, and it is kept while
+    // there is room, so the next value written the same way takes its classification.
+    fn profile_new_value(&mut self, trimmed_value: &str, classification: ValueClassification) {
+        if let Some(numeric_measure) = classification.numeric_measure {
+            if !classification.is_ambiguous {
+                self.shared_has_fractional_value |= has_fraction(numeric_measure);
+            } else {
+                // An ambiguous value counts once for each way of reading it.
+                for (index, decimal_separator_id) in [DecimalSeparatorId::Comma, DecimalSeparatorId::Point].into_iter().enumerate() {
+                    if let Some(separator_measure) = measure_numeric_value(trimmed_value, decimal_separator_id) {
+                        self.separator_has_fractional_value[index] |= has_fraction(separator_measure);
+                    }
+                }
+            }
+        }
+        self.keep_value(trimmed_value, classification);
+    }
+
+    fn keep_value(&mut self, trimmed_value: &str, classification: ValueClassification) {
+        if self.has_unkept_value {
+            return;
+        }
+        let is_long = utf16_length(trimmed_value) > MAX_COUNTED_VALUE_SIZE;
+        if is_long && self.long_value_hashes.contains(&self.hasher.hash_one(trimmed_value)) {
+            return;
+        }
+        if self.classifications.len() + self.long_value_hashes.len() >= MAX_KEPT_VALUE_COUNT {
+            self.has_unkept_value = true;
+        } else if is_long {
+            self.long_value_hashes.insert(self.hasher.hash_one(trimmed_value));
+        } else {
+            self.classifications.insert(trimmed_value.into(), classification);
+        }
+    }
+
+    // The numbers as one separator reads them: those that read one way only, and those only it reads its way.
+    fn has_fractional_value(&self, decimal_separator_id: DecimalSeparatorId) -> bool {
+        let index = if decimal_separator_id == DecimalSeparatorId::Comma { 0 } else { 1 };
+        self.shared_has_fractional_value || self.separator_has_fractional_value[index]
+    }
+}
+
+// A value with no decimal mark can still have a fraction, as '123,456e-1' does when its comma is a thousands separator.
+fn has_fraction(numeric_measure: NumericMeasure) -> bool {
+    matches!(numeric_measure.numeric_value, NumericValue::Number(value) if value % 1.0 != 0.0)
+}
+
+// ── Settling
+
+impl TallyCounts {
+    // The separator most of the column's values prove. With no proof either way, the locale decides. Either a tie or a
+    // column that proves both is reported, because some of its values are then being read by a guess.
+    fn settle_decimal_separator(&mut self, summary: &mut ColumnSummary, locale: ColumnLocale) {
+        let (comma_count, point_count) = (self.decimal_comma_count, self.decimal_point_count);
+        let ambiguous_formats = std::mem::take(&mut self.ambiguous_number_formats);
+        if comma_count == 0 && point_count == 0 && ambiguous_formats.is_empty() {
+            return;
+        }
+
+        let decimal_separator_id = match comma_count.cmp(&point_count) {
+            std::cmp::Ordering::Greater => DecimalSeparatorId::Comma,
+            std::cmp::Ordering::Less => DecimalSeparatorId::Point,
+            std::cmp::Ordering::Equal => locale.decimal_separator_id,
+        };
+        summary.decimal_separator_id = Some(decimal_separator_id);
+
+        // A few proving values can settle many ambiguous ones, so a single typo could change how the rest read.
+        let has_no_proof = comma_count == 0 && point_count == 0;
+        let ambiguous_value_count: u64 = ambiguous_formats.iter().map(|ambiguous_format| ambiguous_format.count).sum();
+        let has_weak_proof = ambiguous_value_count > comma_count.max(point_count);
+        if has_no_proof {
+            add_format_issue(summary, FormatIssueId::DecimalSeparatorUnproven);
+        } else if has_weak_proof {
+            add_format_issue(summary, FormatIssueId::DecimalSeparatorWeaklyProven);
+        }
+        if comma_count > 0 && point_count > 0 {
+            add_format_issue(summary, FormatIssueId::DecimalSeparatorMixed);
+        }
+
+        // The format is the value as written, so it stays the same whichever way the separator is read.
+        for AmbiguousNumberFormat { count, format_id, separator_id } in ambiguous_formats {
+            let type_key = if separator_id == decimal_separator_id { TypeKey::NumericDecimal } else { TypeKey::NumericInteger };
+            increase_inference_count(&mut self.inference_counts, type_key.as_str(), count);
+            self.increase_format_count(FormatGroup::Type(type_key), &format_id, count);
+        }
+    }
+
+    fn settle_date_order(&mut self, summary: &mut ColumnSummary, locale: ColumnLocale) {
+        let (day_first_count, month_first_count) = (self.day_first_count, self.month_first_count);
+        let ambiguous_formats = std::mem::take(&mut self.ambiguous_date_format_counts);
+        if day_first_count == 0 && month_first_count == 0 && ambiguous_formats.entries.is_empty() {
+            return;
+        }
+
+        let date_order_id = match day_first_count.cmp(&month_first_count) {
+            std::cmp::Ordering::Greater => DateOrderId::DayFirst,
+            std::cmp::Ordering::Less => DateOrderId::MonthFirst,
+            std::cmp::Ordering::Equal => locale.date_order_id,
+        };
+        summary.date_order_id = Some(date_order_id);
+
+        if day_first_count == 0 && month_first_count == 0 {
+            add_format_issue(summary, FormatIssueId::DateOrderUnproven);
+        } else if day_first_count > 0 && month_first_count > 0 {
+            add_format_issue(summary, FormatIssueId::DateOrderMixed);
+        }
+
+        // Only a date can have a day and month to swap.
+        for (format_id, count) in ambiguous_formats.entries_in_key_order() {
+            if date_order_id == DateOrderId::DayFirst {
+                self.increase_format_count(FormatGroup::Temporal, &swap_day_and_month_parts(format_id), *count);
+            } else {
+                self.increase_format_count(FormatGroup::Temporal, format_id, *count);
+            }
+        }
+    }
+
+    // Whole numbers such as '20260101' are read as compact dates only when every value in the column is one, because a
+    // column of identifiers or amounts can hold a few numbers that happen to be valid dates. Every value was then
+    // counted as a number, so the counts and formats are replaced.
+    fn settle_compact_temporal_values(&mut self) {
+        let compact_value_count: u64 = self.compact_temporal_formats.iter().map(|compact_format| compact_format.count).sum();
+        if compact_value_count == 0 || compact_value_count != self.value_count {
+            return;
+        }
+        self.inference_counts.clear();
+        self.format_counts.clear();
+        for CompactTemporalFormat { count, format, type_key } in std::mem::take(&mut self.compact_temporal_formats) {
+            increase_inference_count(&mut self.inference_counts, type_key.as_str(), count);
+            self.increase_format_count(FormatGroup::Type(type_key), format, count);
+        }
+    }
+
+    // A column takes the main type enough of its values have, and the widest subtype present, so every value that fits
+    // the main type fits the column. Otherwise it is text, which fits every value, so nothing is lost when it is
+    // loaded. A number with a leading zero also makes its column text, because reading '007' as 7 would lose part of an
+    // identifier. Gives the text subtype the column took, when it took one.
+    fn apply_column_type(&mut self, summary: &mut ColumnSummary, profile: &ColumnProfile) -> Option<TextFormatId> {
+        let value_count = self.value_count;
+        if value_count == 0 {
+            return None; // Every value is void, so the column stays 'unknown'.
+        }
+        if let Some(text_format_id) = self.select_text_format_id() {
+            self.apply_text_format(summary, text_format_id);
+            return Some(text_format_id);
+        }
+
+        // The first main type with the highest count, in the order each was first counted.
+        let mut main_type_counts: Vec<(DataTypeId, u64)> = Vec::with_capacity(4);
+        for (type_key, count) in &self.inference_counts {
+            let data_type_id = read_data_type(type_key);
+            match main_type_counts.iter_mut().find(|(main_type_id, _)| *main_type_id == data_type_id) {
+                Some(entry) => entry.1 += count,
+                None => main_type_counts.push((data_type_id, *count)),
+            }
+        }
+        let (top_data_type_id, top_count) = main_type_counts.iter().fold((DataTypeId::String, 0), |top, entry| if entry.1 > top.1 { *entry } else { top });
+
+        let is_identifier_column = top_data_type_id == DataTypeId::Numeric && self.leading_zero_value_count > 0;
+        if top_data_type_id == DataTypeId::String || is_identifier_column || (top_count as f64) < (value_count as f64 * MIN_INFERENCE_THRESHOLD).ceil() {
+            summary.data_type_id = DataTypeId::String;
+            summary.data_subtype_id = Some("plain");
+            summary.invalid_value_count = Some(0);
+            return None;
+        }
+
+        summary.data_type_id = top_data_type_id;
+        summary.invalid_value_count = Some(value_count - top_count);
+        let has_subtype = |subtype_id: &str| self.inference_counts.iter().any(|(type_key, _)| type_key.split_once('.').is_some_and(|(_, type_subtype_id)| type_subtype_id == subtype_id));
+        match top_data_type_id {
+            DataTypeId::Numeric => {
+                self.add_number_format_issues(summary, value_count);
+                // The widest subtype present, among every type's subtypes.
+                summary.data_subtype_id = Some(if profile.has_fractional_value(summary.decimal_separator_id.unwrap_or(DecimalSeparatorId::Point)) || has_subtype("decimal") {
+                    "decimal"
+                } else if has_subtype("bigint") {
+                    "bigint"
+                } else {
+                    "integer"
+                });
+            }
+            DataTypeId::Boolean => {
+                if self.boolean_pair_ids.len() > 1 {
+                    add_format_issue(summary, FormatIssueId::BooleanPairMixed); // Such as 'true' with 'no', often two sources merged.
+                }
+            }
+            // Dates and times share a column by being stored as date-times.
+            DataTypeId::Temporal => {
+                summary.data_subtype_id = Some(if has_subtype("dateTime") || (has_subtype("date") && has_subtype("time")) {
+                    "dateTime"
+                } else if has_subtype("date") {
+                    "date"
+                } else {
+                    "time"
+                });
+            }
+            DataTypeId::String | DataTypeId::Unknown => {}
+        }
+        None
+    }
+
+    // Scientific values among mostly plain numbers may be codes such as '12E4'. Several currencies cannot be added up,
+    // and percentages beside plain numbers may be on different scales, such as '50%' and '50'.
+    fn add_number_format_issues(&self, summary: &mut ColumnSummary, value_count: u64) {
+        let has_scientific_minority = self.scientific_value_count > 0 && self.scientific_value_count * 2 < value_count;
+        let has_mixed_scale = self.percentage_value_count > 0 && self.plain_number_value_count > 0;
+        let currency_count = self.unit_ids.iter().filter(|unit_id| **unit_id != PERCENT_UNIT_ID).count();
+        if has_scientific_minority {
+            add_format_issue(summary, FormatIssueId::ScientificNotationMixed);
+        }
+        if has_mixed_scale {
+            add_format_issue(summary, FormatIssueId::PercentageMixed);
+        }
+        if currency_count > 1 {
+            add_format_issue(summary, FormatIssueId::CurrencyMixed);
+        }
+    }
+
+    // The first text subtype, in order of preference, that enough of the column's values fit.
+    fn select_text_format_id(&self) -> Option<TextFormatId> {
+        let min_match_count = (self.value_count as f64 * MIN_TEXT_FORMAT_THRESHOLD).ceil();
+        self.text_format_counts.iter().find(|counts| counts.match_count as f64 >= min_match_count).map(|counts| counts.text_format_id)
+    }
+
+    // A column whose values nearly all fit a text subtype is text of that subtype, whatever type its values read as one
+    // by one, because a card number or an ISBN written as digits is not a quantity. The values that do not fit are
+    // counted as plain text and are invalid.
+    fn apply_text_format(&mut self, summary: &mut ColumnSummary, text_format_id: TextFormatId) {
+        let match_count = self.text_format_counts.iter().find(|counts| counts.text_format_id == text_format_id).map_or(0, |counts| counts.match_count);
+        let miss_count = self.value_count - match_count;
+        summary.data_type_id = DataTypeId::String;
+        summary.data_subtype_id = Some(text_format_id.as_str());
+        summary.date_order_id = None;
+        summary.decimal_separator_id = None;
+        summary.format_issue_ids = None;
+        summary.invalid_value_count = Some(miss_count);
+        self.inference_counts.clear();
+        self.inference_counts.push((text_format_id.type_key(), match_count));
+        if miss_count > 0 {
+            self.inference_counts.push((TypeKey::StringPlain.as_str(), miss_count));
+        }
+    }
+
+    // A null word means no value only in a number, date or boolean column. In a text column it is data, such as 'NA'
+    // for Namibia, so it is counted as a value once the column is known to be text. Their count is kept, so the user
+    // can choose to read them as no value without the item being audited again.
+    fn add_null_words(&mut self, summary: &mut ColumnSummary, profile: &mut ColumnProfile) {
+        let null_word_counts = std::mem::take(&mut self.null_word_counts);
+        summary.null_word_value_count = Some(null_word_counts.total());
+        for (value, count) in &null_word_counts.entries {
+            let trimmed_value = trim(value);
+            let format_id = build_text_format_id(trimmed_value);
+            self.value_count += count;
+            increase_inference_count(&mut self.inference_counts, TypeKey::StringPlain.as_str(), *count);
+            if let Some(format_id) = &format_id {
+                self.increase_format_count(FormatGroup::Type(TypeKey::StringPlain), format_id, *count);
+            }
+            if !profile.classifications.contains_key(trimmed_value) {
+                profile.keep_value(trimmed_value, construct_null_word_classification());
+            }
+        }
+    }
+
+    // Only the formats of values of the column's type, because an invalid value's format is not one the column uses. A
+    // text column takes every value, so it keeps every format.
+    fn settle_formats(&mut self, data_type_id: DataTypeId) -> Vec<(String, u64)> {
+        let mut valid_formats = OrderedCounts::default();
+        for (format_group, formats) in &self.format_counts {
+            let format_data_type_id = match format_group {
+                FormatGroup::Temporal => DataTypeId::Temporal,
+                FormatGroup::Type(type_key) => type_key.data_type(),
+            };
+            if data_type_id != DataTypeId::String && format_data_type_id != data_type_id {
+                continue;
+            }
+            for (format_id, count) in formats.entries_in_key_order() {
+                valid_formats.increase_limited(format_id, *count);
+            }
+        }
+        valid_formats.entries
+    }
+}
+
+// The main type of a type key, such as 'numeric' for 'numeric.integer'.
+fn read_data_type(type_key: &str) -> DataTypeId {
+    match type_key.split('.').next() {
+        Some("boolean") => DataTypeId::Boolean,
+        Some("numeric") => DataTypeId::Numeric,
+        Some("temporal") => DataTypeId::Temporal,
+        _ => DataTypeId::String,
+    }
+}
+
+fn add_format_issue(summary: &mut ColumnSummary, format_issue_id: FormatIssueId) {
+    summary.format_issue_ids.get_or_insert_with(Vec::new).push(format_issue_id);
+}
+
+// A null word read as text, for keeping it in a text column.
+fn construct_null_word_classification() -> ValueClassification {
+    ValueClassification {
+        ambiguous_separator_id: None,
+        boolean_pair_id: None,
+        currency_symbol_id: None,
+        date_order_id: None,
+        decimal_separator_id: None,
+        format_id: None,
+        has_leading_zero: false,
+        is_ambiguous: false,
+        is_scientific: false,
+        numeric_measure: None,
+        temporal_result: None,
+        type_key: TypeKey::StringPlain,
+        units_id: None,
+    }
+}
+
+// A column of categories is text that stands for one of a small set of things, not free text or a measurement: a
+// status, a department, a country. It shows in one of two ways. Its values come from a known list of codes, such as
+// country codes. Or it has few distinct values for its many records. A name such as 'status' or 'type' supports the
+// second, by allowing more distinct values, but is never enough alone, because a column can be named anything. The
+// answer is a guess the values support, never a proof. It is None for a text column with too few values to say
+// anything either way, so the caller can tell "not shown to be categories" from "not enough to tell".
+fn determine_is_categorical(summary: &ColumnSummary, text_format_id: Option<TextFormatId>, label: &str) -> Option<bool> {
+    if summary.data_type_id != DataTypeId::String {
+        return Some(false);
+    }
+    if text_format_id.is_some_and(TextFormatId::is_code_format) {
+        return Some(true);
+    }
+    if summary.valid_value_count < MIN_CATEGORICAL_VALUE_COUNT {
+        return None;
+    }
+    let Some(distinct_count) = summary.valid_distinct_value_count.filter(|distinct_count| *distinct_count >= 2 && text_format_id.is_none()) else {
+        return Some(false);
+    };
+    let max_distinct_share = if is_category_name(label) { MAX_NAMED_CATEGORY_DISTINCT_SHARE } else { MAX_CATEGORY_DISTINCT_SHARE };
+    Some(distinct_count as f64 <= summary.valid_value_count as f64 * max_distinct_share)
+}
+
+// Whether a name ends as a column of categories is often named, whatever its case. JavaScript's pattern also takes the
+// long s for an 's', so it is taken for one here.
+fn is_category_name(label: &str) -> bool {
+    let folded_label: String = label.chars().map(|character| if character == '\u{17F}' { 's' } else { character.to_ascii_lowercase() }).collect();
+    CATEGORY_NAME_ENDINGS.iter().any(|ending| folded_label.ends_with(ending))
+}
