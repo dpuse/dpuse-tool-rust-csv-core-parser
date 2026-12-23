@@ -17,9 +17,10 @@
     "parser": {
         "dataFormatIds": [
             "dtv"
-        ]
+        ],
+        "maxValueDelimiterLength": 1
     },
     "statusId": "alpha",
     "typeId": "tool",
-    "version": "1.0.137"
+    "version": "1.0.139"
 }

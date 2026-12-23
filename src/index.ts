@@ -259,9 +259,12 @@ export class Tool implements ParserInterface {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+// The Rust reader splits on one byte, so a delimiter the user typed must be one ASCII character. Anything longer is
+// refused rather than cut to its first character, which would read the item wrongly.
 function convertDelimiterToByte(delimiter: ValueDelimiterId): number {
-    const byte = getValueDelimiterCharacter(delimiter).codePointAt(0);
-    if (byte == null || byte > 0x7f) throw new Error(`Delimiter '${delimiter}' is not a single ASCII character.`);
+    const character = getValueDelimiterCharacter(delimiter);
+    const byte = character.codePointAt(0);
+    if (byte == null || character.length !== 1 || byte > 0x7f) throw new Error(`Value delimiter '${character}' is not a single ASCII character.`);
     return byte;
 }
 

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 // ── DPUse Framework
-import { constructTextDecoder } from '@dpuse/dpuse-shared';
+import { constructOtherValueDelimiterId, constructTextDecoder } from '@dpuse/dpuse-shared';
 import type { ParsedRecord, ParseStreamOptions, ParseStreamSummary, ToolConfig } from '@dpuse/dpuse-shared';
 
 // ── Local Framework
@@ -344,6 +344,22 @@ describe('Tool', () => {
             }, 0);
 
             await expect(parseStream(stream, { abortSignal: abortController.signal })).rejects.toThrow('Stopped.');
+        });
+
+        it('reads with a value delimiter the user typed', async () => {
+            const { chunks } = await parseStream(createStream('a#b\n1#2\n'), { valueDelimiterId: constructOtherValueDelimiterId('#') });
+
+            expect(chunks.flat()).toEqual([
+                ['a', 'b'],
+                ['1', '2']
+            ]);
+        });
+
+        // The reader splits on one byte, so a longer delimiter would otherwise be cut to its first character.
+        it.each(['||', 'é'])("refuses the typed value delimiter '%s', which is not one ASCII character", async (text) => {
+            const parsing = parseStream(createStream('a||b\n'), { valueDelimiterId: constructOtherValueDelimiterId(text) });
+
+            await expect(parsing).rejects.toThrow(`Value delimiter '${text}' is not a single ASCII character.`);
         });
     });
 
