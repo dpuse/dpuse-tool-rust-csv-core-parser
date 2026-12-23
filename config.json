@@ -1,7 +1,7 @@
 {
     "id": "dpuse-tool-rust-csv-core-parser",
     "label": {
-        "en": "Rust CSV Core Parser"
+        "en": "Rust Core CSV Parser"
     },
     "description": {
         "en": "..."
@@ -22,5 +22,5 @@
     },
     "statusId": "alpha",
     "typeId": "tool",
-    "version": "1.0.141"
+    "version": "1.0.142"
 }

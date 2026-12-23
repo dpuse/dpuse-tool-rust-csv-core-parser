@@ -1,4 +1,4 @@
-# DPUse Rust CSV Core Parser Tool
+# DPUse Rust Core CSV Parser Tool
 
 <!-- OPENING_START -->
 

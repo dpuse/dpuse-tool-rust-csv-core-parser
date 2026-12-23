@@ -49,7 +49,7 @@ export interface CsvProcessingSummary {
 
 export const config = {
     id: 'rust-csv-core',
-    name: 'Rust CSV Core',
+    name: 'Rust Core CSV',
     version: '0.1.0'
 } as const;
 

@@ -75,7 +75,7 @@ describe('Tool', () => {
     });
 
     it('describes itself', () => {
-        expect(new Tool(TOOL_CONFIGS).config).toEqual({ id: 'rust-csv-core', name: 'Rust CSV Core', version: '0.1.0' });
+        expect(new Tool(TOOL_CONFIGS).config).toEqual({ id: 'rust-csv-core', name: 'Rust Core CSV', version: '0.1.0' });
     });
 
     describe.each(['processWithChunks', 'processWithTransferableStream'] as const)('%s', (methodName) => {
