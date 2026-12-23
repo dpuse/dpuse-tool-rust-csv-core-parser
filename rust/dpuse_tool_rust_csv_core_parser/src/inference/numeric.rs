@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use super::currency_names::{CURRENCY_SYMBOLS, MAX_CURRENCY_NAME_LENGTH, find_currency_name};
+use super::javascript::floor_log10;
 use super::{DecimalSeparatorId, MAX_SAFE_INTEGER, TypeKey, is_ascii_digits, is_safe_integer, is_whitespace, trim, trim_end, trim_start, utf16_length};
 
 // ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -843,7 +844,7 @@ fn count_decimal_places(reading: &NumberReading) -> f64 {
 fn count_whole_digits(reading: &NumberReading) -> f64 {
     if reading.is_scientific {
         let size = reading.numeric_value.as_f64().abs();
-        return (size.log10().floor() + 1.0).max(1.0);
+        return (floor_log10(size) + 1.0).max(1.0);
     }
 
     let normalized_number = reading.normalized_number.as_bytes();

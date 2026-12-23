@@ -3,13 +3,17 @@
 //! `dpuse-engine/tests/fixtures/inferenceCases.json`, so a change to either is made to both.
 
 pub mod classification;
-pub mod column_tally;
 mod codes;
+pub mod column_profile;
+pub mod column_tally;
 mod currency_names;
+mod distinct_sketch;
+mod javascript;
 pub mod numeric;
 pub mod temporal;
 pub mod text_formats;
 mod unicode_tables;
+pub mod value_distribution;
 
 #[cfg(test)]
 mod tests;
