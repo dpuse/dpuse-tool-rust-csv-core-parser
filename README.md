@@ -236,10 +236,10 @@ _Note: Sonda's Vite reports currently exclude CSS files, since Vite does not gen
 
 | Chunk/Module/File                                                     | Composition                                                                                    |
 | :-------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------- |
-| **All 2 files**                                                       | 194.9&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;72.3&nbsp;kB                                               |
-| **dist/dpuse_tool_rust_csv_core_parser-BG2lo71K.js**                  | 161.8&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;64.7&nbsp;kB&nbsp;·&nbsp;83.0%&nbsp;of&nbsp;the&nbsp;build |
-| &nbsp;&nbsp;&nbsp;&nbsp;(Rust WebAssembly as base64, 108.5 kB binary) | `██████████████████░░`&nbsp;89.4%&nbsp;·&nbsp;144.7&nbsp;kB                                    |
-| &nbsp;&nbsp;&nbsp;&nbsp;wasm → ….js                                   | `██░░░░░░░░░░░░░░░░░░`&nbsp;9.7%&nbsp;·&nbsp;15.7&nbsp;kB                                      |
+| **All 2 files**                                                       | 195.2&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;71.4&nbsp;kB                                               |
+| **dist/dpuse_tool_rust_csv_core_parser-j-LCqdVG.js**                  | 162.1&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;63.8&nbsp;kB&nbsp;·&nbsp;83.0%&nbsp;of&nbsp;the&nbsp;build |
+| &nbsp;&nbsp;&nbsp;&nbsp;(Rust WebAssembly as base64, 108.7 kB binary) | `██████████████████░░`&nbsp;89.5%&nbsp;·&nbsp;145.0&nbsp;kB                                    |
+| &nbsp;&nbsp;&nbsp;&nbsp;wasm → ….js                                   | `██░░░░░░░░░░░░░░░░░░`&nbsp;9.6%&nbsp;·&nbsp;15.6&nbsp;kB                                      |
 | &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `░░░░░░░░░░░░░░░░░░░░`&nbsp;0.9%&nbsp;·&nbsp;1.4&nbsp;kB                                       |
 | **dist/dpuse-tool-rust-csv-core-parser.es.js**                        | 33.1&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;7.6&nbsp;kB&nbsp;·&nbsp;17.0%&nbsp;of&nbsp;the&nbsp;build   |
 | &nbsp;&nbsp;&nbsp;&nbsp;@dpuse/dpuse-shared → dist/dpuse-shared.es.js | `███████████████░░░░░`&nbsp;76.6%&nbsp;·&nbsp;25.4&nbsp;kB                                     |
