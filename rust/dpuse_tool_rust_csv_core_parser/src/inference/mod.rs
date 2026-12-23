@@ -6,6 +6,7 @@ pub mod classification;
 mod codes;
 pub mod column_profile;
 pub mod column_tally;
+pub mod conversion;
 mod currency_names;
 mod distinct_sketch;
 mod javascript;

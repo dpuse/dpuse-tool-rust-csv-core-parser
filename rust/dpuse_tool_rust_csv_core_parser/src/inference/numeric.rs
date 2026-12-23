@@ -155,6 +155,17 @@ pub fn measure_numeric_value(trimmed_value: &str, decimal_separator_id: DecimalS
     read_number(trimmed_value, Some(decimal_separator_id)).map(|reading| construct_numeric_measure(&reading))
 }
 
+/// Reads a value as the number it is, in a column known to be numeric. A column of whole numbers is stored as whole
+/// numbers, so a value with a fraction, which only a partial audit can miss, does not fit it.
+pub fn convert_numeric_value(trimmed_value: &str, decimal_separator_id: Option<DecimalSeparatorId>, is_whole_number_column: bool) -> Option<NumericValue> {
+    let numeric_value = match read_plain_number_value(trimmed_value) {
+        Some(number) => NumericValue::Number(number),
+        None => read_number(trimmed_value, decimal_separator_id)?.numeric_value,
+    };
+    let is_unfit = is_whole_number_column && matches!(numeric_value, NumericValue::Number(number) if !is_safe_integer(number));
+    if is_unfit { None } else { Some(numeric_value) }
+}
+
 // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 // ── Reading ─ The six steps. 'decimal_separator_id' settles a separator that could be either, when the column's values
@@ -277,6 +288,34 @@ fn read_plain_number(trimmed_value: &str, decimal_separator_id: Option<DecimalSe
         numeric_value: NumericValue::Number(numeric_value),
         units_id: UnitsId::Plain,
     })
+}
+
+// The value of the plainest numbers alone: a sign, digits, and a '.' with digits both sides, but not three after it,
+// which could be a thousands group. Most numbers of a file are written this way, and a load needs only their value, so
+// this spares it the rest of a reading. Any other value is None, and takes 'read_number', which reads these the same
+// way.
+fn read_plain_number_value(trimmed_value: &str) -> Option<f64> {
+    let bytes = trimmed_value.as_bytes();
+    let length = bytes.len();
+    let digits_start = count_sign_characters(trimmed_value);
+    if length == digits_start {
+        return None;
+    }
+    let mut point_index = None;
+    for (index, byte) in bytes.iter().enumerate().skip(digits_start) {
+        if byte.is_ascii_digit() {
+            continue;
+        }
+        if *byte != b'.' || point_index.is_some() || index == digits_start {
+            return None;
+        }
+        point_index = Some(index);
+    }
+    let fraction_digit_count = point_index.map(|index| length - index - 1);
+    if matches!(fraction_digit_count, Some(0 | 3)) || (point_index.is_none() && length > MAX_PLAIN_NUMBER_LENGTH) {
+        return None;
+    }
+    trimmed_value.parse::<f64>().ok().filter(|value| value.is_finite())
 }
 
 // An optional sign, then digits to the end of the text.

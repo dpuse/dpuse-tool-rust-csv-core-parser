@@ -121,6 +121,14 @@ pub fn find_boolean_pair_id(trimmed_value: &str) -> Option<&'static str> {
     BOOLEAN_PAIRS.iter().find(|(true_word, false_word, _)| trimmed_value == *true_word || trimmed_value == *false_word).map(|pair| pair.2)
 }
 
+/// Reads a boolean word, such as 'Yes' or 'off', or None when the value is not one.
+pub(super) fn read_boolean_value(trimmed_value: &str) -> Option<bool> {
+    if trimmed_value.len() > MAX_BOOLEAN_WORD_LENGTH {
+        return None;
+    }
+    BOOLEAN_PAIRS.iter().find_map(|(true_word, false_word, _)| if trimmed_value == *true_word { Some(true) } else if trimmed_value == *false_word { Some(false) } else { None })
+}
+
 /// Describes how text is written: a capital letter is an 'X', a small letter an 'x', a digit a '9', and everything else
 /// stays as it is. So 'AB-1234' and 'CD-5678' share 'XX-9999'. Longer text, such as a note, has no shape worth counting.
 pub fn build_text_format_id(trimmed_value: &str) -> Option<String> {

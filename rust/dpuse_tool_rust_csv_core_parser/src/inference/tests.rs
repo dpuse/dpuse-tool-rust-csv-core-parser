@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use super::classification::{ValueClassification, classify_value, is_void_value};
 use super::column_tally::{ColumnLocale, ColumnSummary, ColumnTally};
+use super::conversion::{ColumnConversion, StoreValue, convert_value};
 use super::numeric::NumericValue;
-use super::{DateOrderId, DecimalSeparatorId, is_whitespace, trim};
+use super::{DataTypeId, DateOrderId, DecimalSeparatorId, is_whitespace, trim};
 
 // ── Tests ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -58,6 +59,54 @@ fn audits_each_column_case() {
         }
     }
     assert!(failures.is_empty(), "{} column cases differ:\n{}", failures.len(), failures.join("\n"));
+}
+
+// The cases of the TypeScript's own tests of 'convertValue', in `dpuse-engine/tests/dataTypes/conversion.test.ts`.
+#[test]
+fn converts_values_as_their_column_reads_them() {
+    let column = |data_type_id: DataTypeId| ColumnConversion { blank_values_are_empty: false, data_type_id, date_order_id: None, decimal_separator_id: None, is_whole_number_column: false, null_words_are_empty: false };
+    let whole_number_column = ColumnConversion { is_whole_number_column: true, ..column(DataTypeId::Numeric) };
+    let decimal_column = column(DataTypeId::Numeric);
+    let comma_column = ColumnConversion { decimal_separator_id: Some(DecimalSeparatorId::Comma), ..decimal_column };
+    let text_column = column(DataTypeId::String);
+    let temporal_column = column(DataTypeId::Temporal);
+
+    // Whole numbers beyond ±2^53 stay exact, and a value with a fraction does not fit a column of whole numbers.
+    assert_eq!(convert_value(Some("9007199254740993"), &whole_number_column), Some(StoreValue::BigInt(9_007_199_254_740_993)));
+    assert_eq!(convert_value(Some("1234567890123456789"), &whole_number_column), Some(StoreValue::BigInt(1_234_567_890_123_456_789)));
+    assert_eq!(convert_value(Some("42"), &whole_number_column), Some(StoreValue::Number(42.0)));
+    assert_eq!(convert_value(Some("1.5"), &whole_number_column), None);
+    assert_eq!(convert_value(Some("1.5"), &decimal_column), Some(StoreValue::Number(1.5)));
+
+    // A long decimal is rounded only as any number is, and a separator is read the column's way.
+    assert_eq!(convert_value(Some("14.254177627300376"), &decimal_column), Some(StoreValue::Number(14.254_177_627_300_376)));
+    assert_eq!(convert_value(Some("14,254177627300376"), &comma_column), Some(StoreValue::Number(14.254_177_627_300_376)));
+    assert_eq!(convert_value(Some("1,234"), &comma_column), Some(StoreValue::Number(1.234)));
+    assert_eq!(convert_value(Some("1,234"), &ColumnConversion { decimal_separator_id: Some(DecimalSeparatorId::Point), ..decimal_column }), Some(StoreValue::Number(1234.0)));
+    assert_eq!(convert_value(Some("$5.25"), &decimal_column), Some(StoreValue::Number(5.25)));
+    assert_eq!(convert_value(Some("abc"), &decimal_column), None);
+    assert_eq!(convert_value(Some("NA"), &decimal_column), None);
+
+    // Compact dates and date-times are read in a date column, as UTC.
+    assert_eq!(convert_value(Some("20260101"), &temporal_column), Some(StoreValue::Milliseconds(1_767_225_600_000.0)));
+    assert_eq!(convert_value(Some("20260101T123045Z"), &temporal_column), Some(StoreValue::Milliseconds(1_767_270_645_000.0)));
+    assert_eq!(convert_value(Some("20260230"), &temporal_column), None);
+    assert_eq!(convert_value(Some("03/04/2024"), &ColumnConversion { date_order_id: Some(DateOrderId::DayFirst), ..temporal_column }), Some(StoreValue::Milliseconds(1_712_102_400_000.0)));
+    assert_eq!(convert_value(Some("03/04/2024"), &temporal_column), Some(StoreValue::Milliseconds(1_709_510_400_000.0)));
+
+    assert_eq!(convert_value(Some(" Yes "), &column(DataTypeId::Boolean)), Some(StoreValue::Boolean(true)));
+    assert_eq!(convert_value(Some("off"), &column(DataTypeId::Boolean)), Some(StoreValue::Boolean(false)));
+    assert_eq!(convert_value(Some("maybe"), &column(DataTypeId::Boolean)), None);
+
+    // Text is kept as written. A blank value and a null word are text unless the user chose otherwise, and 'NULL' never is.
+    assert_eq!(convert_value(Some(" not an email "), &text_column), Some(StoreValue::Text(" not an email ")));
+    assert_eq!(convert_value(Some(" "), &text_column), Some(StoreValue::Text(" ")));
+    assert_eq!(convert_value(Some(" "), &ColumnConversion { blank_values_are_empty: true, ..text_column }), None);
+    assert_eq!(convert_value(Some("NA"), &text_column), Some(StoreValue::Text("NA")));
+    assert_eq!(convert_value(Some("NA"), &ColumnConversion { null_words_are_empty: true, ..text_column }), None);
+    assert_eq!(convert_value(Some("NULL"), &text_column), None);
+    assert_eq!(convert_value(None, &text_column), None);
+    assert_eq!(convert_value(Some("1"), &column(DataTypeId::Unknown)), None);
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────
