@@ -1,7 +1,7 @@
 {
   "metadata": {
     "version": "0.14.0",
-    "generatedAt": "2026-12-23T21:03:58.018Z",
+    "generatedAt": "2026-12-23T22:04:38.406Z",
     "integration": "vite",
     "sources": false,
     "gzip": true,
@@ -22,7 +22,7 @@
       "type": "other",
       "format": "other",
       "uncompressed": 3643,
-      "gzip": 256,
+      "gzip": 257,
       "brotli": 0,
       "parent": "dist/dpuse-tool-rust-csv-core-parser.es.js"
     },
@@ -34,14 +34,14 @@
       "uncompressed": 1874,
       "gzip": 237,
       "brotli": 0,
-      "parent": "dist/dpuse_tool_rust_csv_core_parser-BiSZ5FVr.js"
+      "parent": "dist/dpuse_tool_rust_csv_core_parser-DEiGiUs8.js"
     },
     {
       "kind": "asset",
-      "name": "dist/dpuse_tool_rust_csv_core_parser-BiSZ5FVr.js",
+      "name": "dist/dpuse_tool_rust_csv_core_parser-DEiGiUs8.js",
       "type": "script",
-      "uncompressed": 608089,
-      "gzip": 251357,
+      "uncompressed": 608865,
+      "gzip": 251194,
       "brotli": 0
     },
     {
@@ -49,7 +49,7 @@
       "name": "dist/dpuse-tool-rust-csv-core-parser.es.js",
       "type": "script",
       "uncompressed": 38010,
-      "gzip": 8940,
+      "gzip": 8941,
       "brotli": 0
     },
     {
@@ -65,7 +65,7 @@
       "type": "script",
       "format": "esm",
       "uncompressed": 25985,
-      "gzip": 5723,
+      "gzip": 5725,
       "brotli": 0,
       "parent": "dist/dpuse-tool-rust-csv-core-parser.es.js"
     },
@@ -74,17 +74,17 @@
       "name": "rust/dpuse_tool_rust_csv_core_parser/pkg/dpuse_tool_rust_csv_core_parser.js",
       "type": "script",
       "format": "esm",
-      "uncompressed": 632781
+      "uncompressed": 633557
     },
     {
       "kind": "chunk",
       "name": "rust/dpuse_tool_rust_csv_core_parser/pkg/dpuse_tool_rust_csv_core_parser.js",
       "type": "script",
       "format": "esm",
-      "uncompressed": 606215,
-      "gzip": 251120,
+      "uncompressed": 606991,
+      "gzip": 250957,
       "brotli": 0,
-      "parent": "dist/dpuse_tool_rust_csv_core_parser-BiSZ5FVr.js"
+      "parent": "dist/dpuse_tool_rust_csv_core_parser-DEiGiUs8.js"
     },
     {
       "kind": "filesystem",
@@ -119,7 +119,7 @@
     },
     {
       "kind": "entrypoint",
-      "source": "dist/dpuse_tool_rust_csv_core_parser-BiSZ5FVr.js",
+      "source": "dist/dpuse_tool_rust_csv_core_parser-DEiGiUs8.js",
       "target": "rust/dpuse_tool_rust_csv_core_parser/pkg/dpuse_tool_rust_csv_core_parser.js",
       "original": null
     }
