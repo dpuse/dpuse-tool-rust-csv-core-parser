@@ -4,8 +4,9 @@
 //! A profile of the column is kept beside its tally, for the figures an audit shows: distinct values, sizes, samples,
 //! the lowest and highest values, and how the values spread.
 
-use std::collections::HashMap;
 use std::rc::Rc;
+
+use rustc_hash::FxHashMap;
 
 use super::classification::{ValueClassification, build_text_format_id, classify_trimmed_value, is_definite_null_value};
 use super::column_profile::{ColumnProfile, ColumnReading, ValueDistribution};
@@ -134,7 +135,7 @@ enum FormatGroup {
 #[derive(Default)]
 struct OrderedCounts {
     entries: Vec<(String, u64)>,
-    indexes: HashMap<String, usize>,
+    indexes: FxHashMap<String, usize>,
 }
 
 struct AmbiguousNumberFormat {
@@ -158,7 +159,7 @@ struct TextFormatCount {
 struct TallyCounts {
     ambiguous_date_format_counts: OrderedCounts, // By month first format, until the column settles the order.
     ambiguous_number_formats: Vec<AmbiguousNumberFormat>, // By format, until the column settles the separator.
-    ambiguous_number_format_indexes: HashMap<String, usize>,
+    ambiguous_number_format_indexes: FxHashMap<String, usize>,
     ambiguous_separator_ids: Vec<DecimalSeparatorId>, // The separators the ambiguous numbers were written with, kept once the column settles its separator.
     base_numeric_subtype_ids: Vec<&'static str>, // The subtypes of the numbers that read one way only, for the figures of each separator.
     blank_value_count: u64,
@@ -209,7 +210,7 @@ impl ColumnTally {
             counts: TallyCounts {
                 ambiguous_date_format_counts: OrderedCounts::default(),
                 ambiguous_number_formats: Vec::new(),
-                ambiguous_number_format_indexes: HashMap::new(),
+                ambiguous_number_format_indexes: FxHashMap::default(),
                 ambiguous_separator_ids: Vec::new(),
                 base_numeric_subtype_ids: Vec::new(),
                 blank_value_count: 0,
@@ -499,8 +500,12 @@ impl OrderedCounts {
 
     // A format that is new once the limit is reached is counted with the others.
     fn increase_limited(&mut self, format_id: &str, count: u64) {
-        let is_over_limit = self.entries.len() >= MAX_FORMAT_COUNT && !self.indexes.contains_key(format_id);
-        self.increase(if is_over_limit { OTHER_FORMATS_ID } else { format_id }, count);
+        // Looked up once, because this runs for every value of a file and nearly every one has a format counted before.
+        if let Some(&index) = self.indexes.get(format_id) {
+            self.entries[index].1 += count;
+            return;
+        }
+        self.increase(if self.entries.len() >= MAX_FORMAT_COUNT { OTHER_FORMATS_ID } else { format_id }, count);
     }
 
     fn total(&self) -> u64 {

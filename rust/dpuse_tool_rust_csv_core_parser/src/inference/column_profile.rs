@@ -6,6 +6,8 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use rustc_hash::FxHashMap;
+
 use super::classification::{ValueClassification, classify_value};
 use super::distinct_sketch::{DistinctSketch, estimate_distinct_count};
 use super::javascript::{code_points_by_place, compare_text, number_to_string, pow10, round, to_iso_string};
@@ -39,7 +41,7 @@ pub(super) struct ColumnProfile {
     shared_numeric_range: NumericRange,        // Of the numbers that read one way only.
     size_ranges: Vec<(&'static str, ValueRange)>, // By type key, so only the sizes of values that fit the column's type are kept.
     text_format_size_ranges: Vec<(TextFormatId, ValueRange)>, // By text subtype, of the values written its way, because a column of emails, say, has no type key of its own.
-    value_indexes: HashMap<Box<str>, usize>, // Where each kept value is in 'counted_values', by the value, or by its hash when it is long.
+    value_indexes: FxHashMap<Box<str>, usize>, // Where each kept value is in 'counted_values', by the value, or by its hash when it is long.
     value_readings: [Option<ValueReading>; 8], // Kept for every value, however many there are, so they are exact past the limit too.
 }
 
@@ -200,7 +202,7 @@ impl ColumnProfile {
             shared_numeric_range: NumericRange::default(),
             size_ranges: Vec::new(),
             text_format_size_ranges: Vec::new(),
-            value_indexes: HashMap::new(),
+            value_indexes: FxHashMap::default(),
             value_readings: [const { None }; 8],
         }
     }
