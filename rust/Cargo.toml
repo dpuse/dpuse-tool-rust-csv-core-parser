@@ -1,3 +1,9 @@
 [workspace]
 members = ["dpuse_tool_rust_csv_core_parser"]
 resolver = "2"
+
+# Optimises the whole crate and its dependencies as one, which is slower to build but lets the compiler inline across
+# crates, such as 'csv-core' into the reader.
+[profile.release]
+codegen-units = 1
+lto = true

@@ -1,0 +1,4 @@
+# Lets the compiler use WebAssembly's 128-bit SIMD instructions, which every current browser supports, for the byte
+# scans the reader makes.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]
