@@ -7,10 +7,11 @@ use serde::Serialize;
 use serde::ser::SerializeMap;
 use wasm_bindgen::prelude::*;
 
+use crate::inference::classification::is_void_value;
 use crate::inference::column_profile::ValueDistribution;
 use crate::inference::column_tally::{ColumnLocale, ColumnSummary, ColumnTally, DateReading, NumericReading};
 use crate::inference::conversion::{ColumnConversion, StoreValue, convert_value, derive_unit};
-use crate::inference::{DataTypeId, DateOrderId, DecimalSeparatorId};
+use crate::inference::{DataTypeId, DateOrderId, DecimalSeparatorId, trim};
 use crate::{RecordBatch, RecordReader};
 
 // ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -187,6 +188,7 @@ pub struct RecordConverter {
     columns: Vec<ConverterColumn>,
     skips_leading_record: bool,
     is_leading_record: bool,
+    leading_record: Option<Vec<Option<String>>>, // The header left out, kept for the caller to check against the one it expects.
 }
 
 struct ConverterColumn {
@@ -209,6 +211,7 @@ pub struct ConvertedBatch {
 #[derive(Default)]
 struct ConvertedColumn {
     big_ints: Vec<i64>,
+    invalid_value_count: u32, // Values that hold something and do not fit the column's type, which are left out.
     numbers: Vec<f64>,
     states: Vec<u8>,
     text: String,
@@ -333,7 +336,13 @@ impl RecordConverter {
     #[wasm_bindgen(constructor)]
     pub fn new(delimiter: u8, skips_leading_record: bool, kinds: &[u16], source_indexes: &[u32]) -> RecordConverter {
         let columns = kinds.iter().zip(source_indexes).map(|(kind, source_index)| construct_converter_column(*kind, *source_index as usize)).collect();
-        RecordConverter { reader: RecordReader::new(delimiter), columns, skips_leading_record, is_leading_record: true }
+        RecordConverter { reader: RecordReader::new(delimiter), columns, skips_leading_record, is_leading_record: true, leading_record: None }
+    }
+
+    /// The header left out, once it has been read, with null for a value that has nothing written.
+    #[wasm_bindgen(js_name = leadingRecord)]
+    pub fn leading_record(&self) -> Result<JsValue, JsValue> {
+        serialize(&self.leading_record)
     }
 
     #[wasm_bindgen(js_name = pushChunk)]
@@ -394,6 +403,12 @@ impl ConvertedBatch {
     #[wasm_bindgen(getter, js_name = recordCount)]
     pub fn record_count(&self) -> u32 {
         self.record_count
+    }
+
+    /// Each column's count of values that hold something and do not fit its type, so were left out.
+    #[wasm_bindgen(js_name = invalidValueCounts)]
+    pub fn invalid_value_counts(&self) -> Vec<u32> {
+        self.columns.iter().map(|column| column.invalid_value_count).collect()
     }
 
     #[wasm_bindgen(js_name = takeBigInts)]
@@ -658,6 +673,7 @@ impl RecordConverter {
             let is_skipped = self.is_leading_record && self.skips_leading_record;
             self.is_leading_record = false;
             if is_skipped {
+                self.leading_record = Some(record.iter().map(|value| value.map(str::to_string)).collect());
                 continue;
             }
             record_count += 1;
@@ -666,7 +682,12 @@ impl RecordConverter {
                 if column.is_unit {
                     converted_column.push_text(derive_unit(value));
                 } else {
-                    converted_column.push_value(convert_value(value, &column.conversion), column.conversion.data_type_id);
+                    let store_value = convert_value(value, &column.conversion);
+                    // A value that is no value, such as 'NULL', fits any type, so only one that holds something counts.
+                    if store_value.is_none() && value.is_some_and(|value| !is_void_value(trim(value))) {
+                        converted_column.invalid_value_count += 1;
+                    }
+                    converted_column.push_value(store_value, column.conversion.data_type_id);
                 }
             }
         }
@@ -761,6 +782,9 @@ mod tests {
         let mut converter = RecordConverter::new(b';', true, &kinds, &[0, 1, 1, 2, 3, 4, 0]);
         let mut batch = converter.push_chunk("name;amount;ok;when;id\n é ;€1,5;yes;03/04/2024;9007199254740993\nNULL;x;no;;1.5\n\"\";50%;;20260101;7\nshort\n".as_bytes());
         assert_eq!(batch.record_count(), 4);
+        assert_eq!(converter.leading_record, Some(["name", "amount", "ok", "when", "id"].map(|value| Some(value.to_string())).to_vec()));
+        // 'x' is not a number, '1.5' is not whole, and no value fits a column of no type. 'NULL' and '""' are no value.
+        assert_eq!(batch.invalid_value_counts(), vec![0, 1, 0, 0, 0, 1, 2]);
 
         assert_eq!((batch.take_text(0), batch.take_text_ends(0), batch.take_states(0)), (" é short".to_string(), vec![3, 3, 3, 8], vec![1, 0, 1, 1]));
         assert_eq!((batch.take_numbers(1), batch.take_states(1)), (vec![1.5, 0.0, 0.5, 0.0], vec![1, 0, 1, 0]));

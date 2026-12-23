@@ -70,6 +70,8 @@ export interface ConvertStreamOptions extends ParseStreamOptions {
 // The records read from one slice of the stream, a column at a time, each value already read as its column's type.
 export interface ConvertedRecordsChunk {
     columns: ConvertedColumn[];
+    headerRecord?: ParsedRecord; // The header left out, on the first chunk only, for the caller to check against the one it expects.
+    invalidValueCounts: number[]; // By column, the values that hold something and do not fit the column's type, which are left out.
     recordCount: number;
 }
 
@@ -272,7 +274,8 @@ export class Tool implements ParserInterface {
      * Convert stream. Reads delimited text as 'parseStream' does, and reads each value as its column's audited type
      * inside WebAssembly, as the engine's 'convertValue' and 'deriveValue' read it. Yields the records of each slice of
      * the stream a column at a time, so a load is handed typed arrays rather than text. 'chunkSize' is not used, because
-     * a chunk is whatever a slice holds.
+     * a chunk is whatever a slice holds. The first chunk carries the header, even when it holds no record, so a caller
+     * can check the header of an item that has nothing under it.
      */
     async *convertStream(stream: ReadableStream<Uint8Array>, options: ConvertStreamOptions): AsyncGenerator<ConvertedRecordsChunk, ParseStreamSummary, undefined> {
         const { RecordConverter } = await loadRustBindings();
@@ -282,13 +285,21 @@ export class Tool implements ParserInterface {
         const kinds = Uint16Array.from(columnConfigs, buildColumnKind);
         const sourceIndexes = Uint32Array.from(columnConfigs, (columnConfig, columnIndex) => columnConfig.derivedFromColumnIndex ?? columnIndex);
         const recordConverter = new RecordConverter(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders, kinds, sourceIndexes);
+        let isHeaderPending = options.hasHeaders;
+        const takeChunk = (batch: RustModule.ConvertedBatch): ConvertedRecordsChunk => {
+            const chunk = unpackConvertedBatch(batch, columnConfigs);
+            const headerRecord = isHeaderPending ? (recordConverter.leadingRecord() as (string | undefined)[] | undefined) : undefined;
+            if (headerRecord == null) return chunk;
+            isHeaderPending = false;
+            return { ...chunk, headerRecord: headerRecord.map((value) => value ?? null) }; // A value with nothing written arrives undefined, and is null in a record.
+        };
         try {
             for await (const slice of readSlices(stream, transcoder, options.abortSignal)) {
-                const chunk = unpackConvertedBatch(recordConverter.pushChunk(slice), columnConfigs);
-                if (chunk.recordCount > 0) yield chunk;
+                const chunk = takeChunk(recordConverter.pushChunk(slice));
+                if (chunk.recordCount > 0 || chunk.headerRecord != null) yield chunk;
             }
-            const finalChunk = unpackConvertedBatch(recordConverter.finish(true), columnConfigs);
-            if (finalChunk.recordCount > 0) yield finalChunk;
+            const finalChunk = takeChunk(recordConverter.finish(true));
+            if (finalChunk.recordCount > 0 || finalChunk.headerRecord != null) yield finalChunk;
             return buildSummary(recordConverter);
         } finally {
             recordConverter.free();
@@ -457,6 +468,7 @@ function buildColumnKind(columnConfig: ColumnReadingConfig): number {
 // Takes each column's parts out of the batch, which is freed once read. Only text is built value by value.
 function unpackConvertedBatch(batch: RustModule.ConvertedBatch, columnConfigs: ColumnReadingConfig[]): ConvertedRecordsChunk {
     const { recordCount } = batch;
+    const invalidValueCounts = [...batch.invalidValueCounts()];
     const columns = columnConfigs.map((columnConfig, columnIndex): ConvertedColumn => {
         const typeId = columnConfig.derivedFromColumnIndex == null ? columnConfig.dataTypeId : 'string';
         switch (typeId) {
@@ -484,7 +496,7 @@ function unpackConvertedBatch(batch: RustModule.ConvertedBatch, columnConfigs: C
         }
     });
     batch.free();
-    return { columns, recordCount };
+    return { columns, invalidValueCounts, recordCount };
 }
 
 // The Rust reader splits on one byte, so a delimiter the user typed must be one ASCII character. Anything longer is

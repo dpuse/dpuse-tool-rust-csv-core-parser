@@ -613,6 +613,12 @@ describe('Tool', () => {
 
             expect(summary).toMatchObject({ issueCount: 0, recordCount: 5 });
             expect(chunks.map(({ recordCount }) => recordCount)).toEqual([1, 3]);
+            expect(chunks.map(({ headerRecord }) => headerRecord)).toEqual([['name', 'amount', 'ok', 'when', 'id', 'none'], undefined]);
+            // 'x' fits no number and no column of no type, and '1.5' is not whole. 'NULL' and '""' are no value.
+            expect(chunks.map(({ invalidValueCounts }) => invalidValueCounts)).toEqual([
+                [0, 0, 0, 0, 0, 1, 0],
+                [0, 1, 0, 0, 1, 0, 0]
+            ]);
             expect(chunks[1]?.columns[1]).toEqual({ bigInts: new BigInt64Array(0), numbers: Float64Array.of(0, 0.5, 0), states: Uint8Array.of(0, 1, 0), typeId: 'numeric' });
             expect(chunks.flatMap((chunk) => transpose(listChunkValues(chunk)))).toEqual([
                 [' é ', 1.5, true, new Date('2024-04-03T00:00:00Z'), 9_007_199_254_740_993n, null, '€'],
@@ -631,6 +637,15 @@ describe('Tool', () => {
 
             expect(kept.chunks.flatMap((chunk) => listChunkValues(chunk))).toEqual([['NA', '']]);
             expect(emptied.chunks.flatMap((chunk) => listChunkValues(chunk))).toEqual([[null, null]]);
+        });
+
+        it('hands over the header of an item with no record under it, with null for a value with nothing written', async () => {
+            const columnConfigs = [buildColumn({ dataTypeId: 'string' }), buildColumn({ dataTypeId: 'numeric' })];
+
+            const { chunks } = await convertStream(createStream('name;;""\n'), { columnConfigs });
+
+            expect(chunks).toMatchObject([{ recordCount: 0 }]);
+            expect(chunks[0]?.headerRecord).toEqual(['name', null, '']); // Nothing written is null, and an empty quoted value is empty text.
         });
 
         it('rejects with the reason when aborted', async () => {
