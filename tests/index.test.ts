@@ -183,6 +183,22 @@ describe('Tool', () => {
             expect(summary.emptyLineCount).toBe(0);
         });
 
+        it('reads the same records whether a value is whole in a chunk or split, quoted or not', async () => {
+            const text = 'a,"b",\r\n"c\nd",,"e""f"\n1,"2"\r"3",4,';
+            const whole = await parseStream(createStream(text));
+            const split = await parseStream(createStream(...text.split(''))); // A character to a chunk.
+
+            expect(listValues(whole.chunks)).toEqual([
+                ['a', 'b', null],
+                ['c\nd', null, 'e"f'],
+                ['1', '2'],
+                ['3', '4', null] // A delimiter that ends the text has one more value after it, with nothing written.
+            ]);
+            expect(listValues(split.chunks)).toEqual(listValues(whole.chunks));
+            expect(split.summary).toEqual(whole.summary);
+            expect(whole.summary).toMatchObject({ issueCount: 0, lineCount: 5, nonUniformRecordCount: 1, recordCount: 4 });
+        });
+
         it('reads a blank line as a record of one value with nothing written, and counts uneven records, as csv-parse does', async () => {
             const { chunks, summary } = await parseStream(createStream('a,b\n\n1\n1,2,3\n'));
 
@@ -608,7 +624,7 @@ describe('Tool', () => {
 
             const { chunks, summary } = await convertStream(
                 createStream('name;amount;ok;when;id;none\n é ;€1,5;yes;03/04/2024;9007199254740993;x\n', 'NULL;x;no;;1.5;\n"";50%;;20260101;7;\nshort\n'),
-                { columnConfigs }
+                { chunkSize: 1, columnConfigs }
             );
 
             expect(summary).toMatchObject({ issueCount: 0, recordCount: 5 });
@@ -626,6 +642,18 @@ describe('Tool', () => {
                 ['', 0.5, null, new Date('2026-01-01T00:00:00Z'), 7, null, '%'],
                 ['short', null, null, null, null, null, null]
             ]);
+        });
+
+        it('gathers records into chunks of at least the chunk size, with the rest in the last', async () => {
+            const columnConfigs = [buildColumn({ dataSubtypeId: 'decimal', dataTypeId: 'numeric' })];
+
+            const gathered = await convertStream(createStream('n\n1\n', '2\n3\n', '4\n'), { chunkSize: 2, columnConfigs });
+            const whole = await convertStream(createStream('n\n1\n', '2\n3\n', '4\n'), { columnConfigs });
+
+            expect(gathered.chunks.map(({ recordCount }) => recordCount)).toEqual([3, 1]);
+            expect(gathered.chunks.map(({ headerRecord }) => headerRecord)).toEqual([['n'], undefined]);
+            expect(gathered.chunks.map((chunk) => listChunkValues(chunk))).toEqual([[[1, 2, 3]], [[4]]]);
+            expect(whole.chunks.map(({ recordCount }) => recordCount)).toEqual([4]);
         });
 
         it('reads blank values and null words in a text column as no value only when the column says so', async () => {

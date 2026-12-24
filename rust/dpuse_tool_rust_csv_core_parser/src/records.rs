@@ -189,6 +189,9 @@ pub struct RecordConverter {
     skips_leading_record: bool,
     is_leading_record: bool,
     leading_record: Option<Vec<Option<String>>>, // The header left out, kept for the caller to check against the one it expects.
+    pending_columns: Vec<ConvertedColumn>,       // The values read since the last batch that held any.
+    pending_record_count: u32,
+    records_per_batch: u32,
 }
 
 struct ConverterColumn {
@@ -332,11 +335,23 @@ impl RecordAuditor {
 #[wasm_bindgen]
 impl RecordConverter {
     /// 'kinds' says how each column is read and 'source_indexes' which value of a record it reads, so a column of units
-    /// can read the numbers of another. 'skips_leading_record' leaves out a header.
+    /// can read the numbers of another. 'skips_leading_record' leaves out a header. Records are gathered until there are
+    /// 'records_per_batch' of them, because a store pays for every batch it is handed, and one call often reads few.
     #[wasm_bindgen(constructor)]
-    pub fn new(delimiter: u8, skips_leading_record: bool, kinds: &[u16], source_indexes: &[u32]) -> RecordConverter {
-        let columns = kinds.iter().zip(source_indexes).map(|(kind, source_index)| construct_converter_column(*kind, *source_index as usize)).collect();
-        RecordConverter { reader: RecordReader::new(delimiter), columns, skips_leading_record, is_leading_record: true, leading_record: None }
+    pub fn new(delimiter: u8, skips_leading_record: bool, kinds: &[u16], source_indexes: &[u32], records_per_batch: u32) -> RecordConverter {
+        let columns: Vec<ConverterColumn> =
+            kinds.iter().zip(source_indexes).map(|(kind, source_index)| construct_converter_column(*kind, *source_index as usize)).collect();
+        let pending_columns = columns.iter().map(|_| ConvertedColumn::default()).collect();
+        RecordConverter {
+            reader: RecordReader::new(delimiter),
+            columns,
+            skips_leading_record,
+            is_leading_record: true,
+            leading_record: None,
+            pending_columns,
+            pending_record_count: 0,
+            records_per_batch,
+        }
     }
 
     /// The header left out, once it has been read, with null for a value that has nothing written.
@@ -345,15 +360,21 @@ impl RecordConverter {
         serialize(&self.leading_record)
     }
 
+    /// The records gathered so far, once there are enough of them. Until then the batch is empty.
     #[wasm_bindgen(js_name = pushChunk)]
     pub fn push_chunk(&mut self, chunk: &[u8]) -> ConvertedBatch {
         let batch = self.reader.push_chunk(chunk);
-        self.convert_batch(&batch)
+        self.convert_batch(&batch);
+        if self.pending_record_count < self.records_per_batch {
+            return ConvertedBatch { columns: Vec::new(), record_count: 0 };
+        }
+        self.take_pending_batch()
     }
 
     pub fn finish(&mut self, is_complete: bool) -> ConvertedBatch {
         let batch = self.reader.finish(is_complete);
-        self.convert_batch(&batch)
+        self.convert_batch(&batch);
+        self.take_pending_batch()
     }
 
     #[wasm_bindgen(getter, js_name = byteCount)]
@@ -662,10 +683,8 @@ fn construct_converter_column(kind: u16, source_index: usize) -> ConverterColumn
 
 impl RecordConverter {
     // A record too short to reach a column has no value there.
-    fn convert_batch(&mut self, batch: &RecordBatch) -> ConvertedBatch {
+    fn convert_batch(&mut self, batch: &RecordBatch) {
         let values = list_batch_values(batch);
-        let mut converted_columns: Vec<ConvertedColumn> = self.columns.iter().map(|_| ConvertedColumn::default()).collect();
-        let mut record_count = 0;
         let mut record_start = 0;
         for record_value_count in &batch.record_value_counts {
             let record = &values[record_start..record_start + *record_value_count as usize];
@@ -676,8 +695,8 @@ impl RecordConverter {
                 self.leading_record = Some(record.iter().map(|value| value.map(str::to_string)).collect());
                 continue;
             }
-            record_count += 1;
-            for (column, converted_column) in self.columns.iter().zip(&mut converted_columns) {
+            self.pending_record_count += 1;
+            for (column, converted_column) in self.columns.iter().zip(&mut self.pending_columns) {
                 let value = record.get(column.source_index).copied().flatten();
                 if column.is_unit {
                     converted_column.push_text(derive_unit(value));
@@ -691,7 +710,12 @@ impl RecordConverter {
                 }
             }
         }
-        ConvertedBatch { columns: converted_columns, record_count }
+    }
+
+    fn take_pending_batch(&mut self) -> ConvertedBatch {
+        let empty_columns = self.columns.iter().map(|_| ConvertedColumn::default()).collect();
+        let columns = core::mem::replace(&mut self.pending_columns, empty_columns);
+        ConvertedBatch { columns, record_count: core::mem::take(&mut self.pending_record_count) }
     }
 }
 
@@ -779,7 +803,7 @@ mod tests {
     #[test]
     fn converts_each_column_as_its_kind_says() {
         let kinds = [KIND_TEXT, KIND_NUMERIC | KIND_DECIMAL_COMMA_FLAG, KIND_UNIT, KIND_BOOLEAN, KIND_TEMPORAL | KIND_DAY_FIRST_FLAG, KIND_NUMERIC | KIND_WHOLE_NUMBER_FLAG, 0];
-        let mut converter = RecordConverter::new(b';', true, &kinds, &[0, 1, 1, 2, 3, 4, 0]);
+        let mut converter = RecordConverter::new(b';', true, &kinds, &[0, 1, 1, 2, 3, 4, 0], 1);
         let mut batch = converter.push_chunk("name;amount;ok;when;id\n é ;€1,5;yes;03/04/2024;9007199254740993\nNULL;x;no;;1.5\n\"\";50%;;20260101;7\nshort\n".as_bytes());
         assert_eq!(batch.record_count(), 4);
         assert_eq!(converter.leading_record, Some(["name", "amount", "ok", "when", "id"].map(|value| Some(value.to_string())).to_vec()));
@@ -794,5 +818,16 @@ mod tests {
         assert_eq!((batch.take_numbers(5), batch.take_big_ints(5), batch.take_states(5)), (vec![0.0, 0.0, 7.0, 0.0], vec![9_007_199_254_740_993], vec![2, 0, 1, 0]));
         assert_eq!(batch.take_states(6), vec![0, 0, 0, 0]);
         assert_eq!(converter.finish(true).record_count(), 0);
+    }
+
+    #[test]
+    fn gathers_records_until_a_batch_is_full_and_hands_over_the_rest_at_the_end() {
+        let mut converter = RecordConverter::new(b',', true, &[KIND_NUMERIC], &[0], 3);
+        assert_eq!(converter.push_chunk(b"n\n1\nx\n").record_count(), 0);
+        let mut batch = converter.push_chunk(b"3\n4\n5");
+        assert_eq!((batch.record_count(), batch.invalid_value_counts()), (4, vec![1]));
+        assert_eq!((batch.take_numbers(0), batch.take_states(0)), (vec![1.0, 0.0, 3.0, 4.0], vec![1, 0, 1, 1]));
+        let mut rest = converter.finish(true);
+        assert_eq!((rest.record_count(), rest.invalid_value_counts(), rest.take_numbers(0)), (1, vec![0], vec![5.0]));
     }
 }

@@ -252,6 +252,7 @@ pub struct RecordReader {
     is_at_record_start: bool,
     is_at_field_start: bool,
     is_field_quoted: bool,
+    is_reader_stale: bool, // Values were read without `csv-core`, so it must start afresh before it reads the next.
     previous_byte: u8, // The last byte the fields were read from, so a '\n' straight after a '\r' ends the same line.
     previous_line_byte: u8, // The last byte lines were counted in.
     record_value_count: u32,
@@ -294,6 +295,7 @@ impl RecordReader {
             is_at_record_start: true,
             is_at_field_start: true,
             is_field_quoted: false,
+            is_reader_stale: false,
             previous_byte: 0,
             previous_line_byte: 0,
             record_value_count: 0,
@@ -427,11 +429,28 @@ impl RecordReader {
                 }
                 self.is_at_field_start = false;
                 self.is_at_record_start = false;
+                let rest = &input[offset..];
+                if let Some(read_count) = if self.is_field_quoted { self.read_quoted_value(rest) } else { self.read_plain_value(rest) } {
+                    offset += read_count;
+                    continue;
+                }
             }
             // An empty input tells `csv-core` the text has ended, so it is only passed at the end.
             let rest = &input[offset..];
             if rest.is_empty() && !is_final {
                 break;
+            }
+            if self.is_reader_stale {
+                // `csv-core` has not seen the values read without it, so it does not know a record is part read. At the
+                // end of the text it would say nothing, where a delimiter with nothing after it ends the record with one
+                // more value, which has nothing written.
+                if rest.is_empty() && !self.is_at_record_start {
+                    self.complete_value();
+                    self.complete_record();
+                    break;
+                }
+                self.reader.reset();
+                self.is_reader_stale = false;
             }
             let (result, read_count, written_count) = self.reader.read_field(rest, &mut self.field_output);
             if read_count > 0 {
@@ -473,6 +492,63 @@ impl RecordReader {
                 ReadFieldResult::End => break,
             }
         }
+    }
+
+    // Reads a value no quote opened straight from the text, when all of it is there: it ends at the next delimiter or
+    // line ending and holds no quote. This is nearly every value, and `csv-core` would copy it a byte at a time into its
+    // own storage before it is copied again. Returns how many bytes were read, the delimiter or line ending included, or
+    // None for a value `csv-core` must read: one that carries on into the next chunk, or one with a quote in it, which is
+    // a problem to report.
+    fn read_plain_value(&mut self, input: &[u8]) -> Option<usize> {
+        let delimiter = self.delimiter;
+        let value_length = input.iter().position(|&byte| byte == delimiter || byte == b'\n' || byte == b'\r' || byte == QUOTE)?;
+        let end_byte = input[value_length];
+        if end_byte == QUOTE {
+            return None;
+        }
+        if value_length > 0 {
+            self.previous_line_byte = input[value_length - 1]; // The value holds no line ending, so only its end can be one.
+        }
+        self.count_lines(&input[value_length..=value_length]);
+        self.previous_byte = end_byte;
+        self.is_reader_stale = true;
+        self.push_value(&input[..value_length]);
+        if end_byte == delimiter {
+            self.is_at_field_start = true;
+        } else {
+            self.complete_record();
+        }
+        Some(value_length + 1)
+    }
+
+    // Reads a quoted value straight from the text, when all of it is there and it is the usual kind: no quote inside
+    // the quotes, and a delimiter or line ending straight after them. Returns how many bytes were read, or None for a
+    // value `csv-core` must read: one that carries on into the next chunk, one with an escaped quote, or one with text
+    // after its closing quote, which is a problem to report. The text's last value, with nothing after its closing quote,
+    // is also left to `csv-core`.
+    fn read_quoted_value(&mut self, input: &[u8]) -> Option<usize> {
+        let closing_index = 1 + input[1..].iter().position(|&byte| byte == QUOTE)?;
+        let end_index = closing_index + 1;
+        let end_byte = *input.get(end_index)?;
+        if end_byte != self.delimiter && end_byte != b'\n' && end_byte != b'\r' {
+            return None;
+        }
+        let value_bytes = &input[1..closing_index];
+        if value_bytes.iter().any(|&byte| byte == b'\n' || byte == b'\r') {
+            self.count_lines(&input[..end_index]); // A line ending inside the quotes still counts.
+        } else {
+            self.previous_line_byte = QUOTE;
+        }
+        self.count_lines(&input[end_index..=end_index]);
+        self.previous_byte = end_byte;
+        self.is_reader_stale = true;
+        self.push_value(value_bytes);
+        if end_byte == self.delimiter {
+            self.is_at_field_start = true;
+        } else {
+            self.complete_record();
+        }
+        Some(end_index + 1)
     }
 
     // Lines are counted as csv-parse counts them: a '\r\n' is one line ending, and a line ending inside a quoted value
@@ -588,27 +664,37 @@ impl RecordReader {
         });
     }
 
+    // Ends the value `csv-core` has read, which is held apart because it can span chunks.
+    fn complete_value(&mut self) {
+        let field_bytes = core::mem::take(&mut self.field_bytes);
+        self.push_value(&field_bytes);
+        self.field_bytes = field_bytes; // Kept for its storage.
+        self.field_bytes.clear();
+    }
+
     // A value is almost always valid UTF-8, which 'from_utf8' checks many bytes at a time. 'from_utf8_lossy' checks a
     // byte at a time, so it only converts a value that is not.
-    fn complete_value(&mut self) {
-        let lossy_value;
-        let value: &str = match std::str::from_utf8(&self.field_bytes) {
-            Ok(value) => value,
-            Err(_) => {
-                lossy_value = String::from_utf8_lossy(&self.field_bytes).into_owned();
-                &lossy_value
+    fn push_value(&mut self, value_bytes: &[u8]) {
+        // A value with nothing in it adds no text. Items often hold many, so they skip the checks.
+        if !value_bytes.is_empty() {
+            let lossy_value;
+            let value: &str = match std::str::from_utf8(value_bytes) {
+                Ok(value) => value,
+                Err(_) => {
+                    lossy_value = String::from_utf8_lossy(value_bytes).into_owned();
+                    &lossy_value
+                }
+            };
+            if value.is_ascii() {
+                self.batch_text_length += value.len() as u32;
+            } else {
+                self.batch_text_length += value.encode_utf16().count() as u32;
+                self.replacement_character_count += value.matches(REPLACEMENT_CHARACTER).count() as u32;
             }
-        };
-        if value.is_ascii() {
-            self.batch_text_length += value.len() as u32;
-        } else {
-            self.batch_text_length += value.encode_utf16().count() as u32;
-            self.replacement_character_count += value.matches(REPLACEMENT_CHARACTER).count() as u32;
+            self.batch.text.push_str(value);
         }
-        self.batch.text.push_str(value);
         self.batch.value_ends.push(self.batch_text_length);
         self.batch.value_quoted.push(u8::from(self.is_field_quoted));
-        self.field_bytes.clear();
         self.is_field_quoted = false;
         self.quote_state = QuoteState::Unquoted;
         self.record_value_count += 1;

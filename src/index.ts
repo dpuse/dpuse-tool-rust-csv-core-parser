@@ -273,18 +273,20 @@ export class Tool implements ParserInterface {
     /**
      * Convert stream. Reads delimited text as 'parseStream' does, and reads each value as its column's audited type
      * inside WebAssembly, as the engine's 'convertValue' and 'deriveValue' read it. Yields the records of each slice of
-     * the stream a column at a time, so a load is handed typed arrays rather than text. 'chunkSize' is not used, because
-     * a chunk is whatever a slice holds. The first chunk carries the header, even when it holds no record, so a caller
-     * can check the header of an item that has nothing under it.
+     * the stream a column at a time, so a load is handed typed arrays rather than text. The records are gathered until
+     * there are 'chunkSize' of them, because a store pays for every chunk it is handed and a slice often holds few, so a
+     * chunk holds at least that many, and the last holds the rest. The first chunk carries the header, even when it
+     * holds no record, so a caller can check the header of an item that has nothing under it.
      */
     async *convertStream(stream: ReadableStream<Uint8Array>, options: ConvertStreamOptions): AsyncGenerator<ConvertedRecordsChunk, ParseStreamSummary, undefined> {
         const { RecordConverter } = await loadRustBindings();
         const transcoder = await constructUtf8Transcoder(options.encodingId, this.toolConfigs);
         options.abortSignal.throwIfAborted();
         const { columnConfigs } = options;
+        const recordsPerChunk = Math.max(1, Math.floor(options.chunkSize ?? DEFAULT_CHUNK_SIZE));
         const kinds = Uint16Array.from(columnConfigs, buildColumnKind);
         const sourceIndexes = Uint32Array.from(columnConfigs, (columnConfig, columnIndex) => columnConfig.derivedFromColumnIndex ?? columnIndex);
-        const recordConverter = new RecordConverter(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders, kinds, sourceIndexes);
+        const recordConverter = new RecordConverter(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders, kinds, sourceIndexes, recordsPerChunk);
         let isHeaderPending = options.hasHeaders;
         const takeChunk = (batch: RustModule.ConvertedBatch): ConvertedRecordsChunk => {
             const chunk = unpackConvertedBatch(batch, columnConfigs);
@@ -295,8 +297,9 @@ export class Tool implements ParserInterface {
         };
         try {
             for await (const slice of readSlices(stream, transcoder, options.abortSignal)) {
-                const chunk = takeChunk(recordConverter.pushChunk(slice));
-                if (chunk.recordCount > 0 || chunk.headerRecord != null) yield chunk;
+                const batch = recordConverter.pushChunk(slice);
+                if (batch.recordCount > 0) yield takeChunk(batch);
+                else batch.free(); // Too few records have been gathered yet.
             }
             const finalChunk = takeChunk(recordConverter.finish(true));
             if (finalChunk.recordCount > 0 || finalChunk.headerRecord != null) yield finalChunk;
