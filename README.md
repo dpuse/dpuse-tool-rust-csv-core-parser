@@ -164,7 +164,7 @@ The dependency tree below shows how each package in the table above is reached �
 
 #### JavaScript
 
-- **[@dpuse/dpuse-shared](https://github.com/dpuse/dpuse-shared)** 1.0.288 — this month: 2026-12-23 → latest: 1.0.289 — this month: 2026-12-23 ❗
+- **[@dpuse/dpuse-shared](https://github.com/dpuse/dpuse-shared)** 1.0.288 — this month: 2026-12-23 → latest: 1.0.290 — this month: 2026-12-23 ❗
     - **[valibot](https://github.com/open-circle/valibot)** 1.6.0 — this month: 2026-12-04
 
 #### Rust
@@ -238,14 +238,14 @@ _Note: Sonda's Vite reports currently exclude CSS files, since Vite does not gen
 
 | Chunk/Module/File                                                     | Composition                                                                                     |
 | :-------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------- |
-| **All 2 files**                                                       | 634.4&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;255.0&nbsp;kB                                               |
-| **dist/dpuse_tool_rust_csv_core_parser-BJeq5zT-.js**                  | 597.0&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;246.2&nbsp;kB&nbsp;·&nbsp;94.1%&nbsp;of&nbsp;the&nbsp;build |
-| &nbsp;&nbsp;&nbsp;&nbsp;(Rust WebAssembly as base64, 429.5 kB binary) | `███████████████████░`&nbsp;95.9%&nbsp;·&nbsp;572.8&nbsp;kB                                     |
-| &nbsp;&nbsp;&nbsp;&nbsp;wasm → ….js                                   | `█░░░░░░░░░░░░░░░░░░░`&nbsp;3.8%&nbsp;·&nbsp;22.4&nbsp;kB                                       |
+| **All 2 files**                                                       | 637.3&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;256.4&nbsp;kB                                               |
+| **dist/dpuse_tool_rust_csv_core_parser-DifAbVBb.js**                  | 599.9&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;247.6&nbsp;kB&nbsp;·&nbsp;94.1%&nbsp;of&nbsp;the&nbsp;build |
+| &nbsp;&nbsp;&nbsp;&nbsp;(Rust WebAssembly as base64, 431.7 kB binary) | `███████████████████░`&nbsp;96.0%&nbsp;·&nbsp;575.6&nbsp;kB                                     |
+| &nbsp;&nbsp;&nbsp;&nbsp;wasm → ….js                                   | `█░░░░░░░░░░░░░░░░░░░`&nbsp;3.7%&nbsp;·&nbsp;22.4&nbsp;kB                                       |
 | &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `░░░░░░░░░░░░░░░░░░░░`&nbsp;0.3%&nbsp;·&nbsp;1.8&nbsp;kB                                        |
 | **dist/dpuse-tool-rust-csv-core-parser.es.js**                        | 37.4&nbsp;kB&nbsp;·&nbsp;gzip&nbsp;8.8&nbsp;kB&nbsp;·&nbsp;5.9%&nbsp;of&nbsp;the&nbsp;build     |
 | &nbsp;&nbsp;&nbsp;&nbsp;@dpuse/dpuse-shared → dist/dpuse-shared.es.js | `██████████████░░░░░░`&nbsp;67.8%&nbsp;·&nbsp;25.4&nbsp;kB                                      |
-| &nbsp;&nbsp;&nbsp;&nbsp;src → index.ts                                | `█████░░░░░░░░░░░░░░░`&nbsp;22.6%&nbsp;·&nbsp;8.5&nbsp;kB                                       |
+| &nbsp;&nbsp;&nbsp;&nbsp;src → index.ts                                | `█████░░░░░░░░░░░░░░░`&nbsp;22.7%&nbsp;·&nbsp;8.5&nbsp;kB                                       |
 | &nbsp;&nbsp;&nbsp;&nbsp;(bundler output, whitespace & JSON)           | `██░░░░░░░░░░░░░░░░░░`&nbsp;9.6%&nbsp;·&nbsp;3.6&nbsp;kB                                        |
 
 Bars show each row's share of its output file.
