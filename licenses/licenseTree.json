@@ -1,5 +1,5 @@
 {
-  "version": "1.0.145",
+  "version": "1.0.146",
   "name": "@dpuse/dpuse-tool-rust-csv-core-parser",
   "dependencies": {
     "@dpuse/dpuse-development": {
@@ -125,7 +125,7 @@
           }
         },
         "@dpuse/dpuse-shared": {
-          "version": "1.0.288"
+          "version": "1.0.292"
         },
         "npm-check-updates": {
           "version": "23.1.1",
@@ -201,8 +201,8 @@
       }
     },
     "@dpuse/dpuse-shared": {
-      "version": "1.0.288",
-      "resolved": "https://registry.npmjs.org/@dpuse/dpuse-shared/-/dpuse-shared-1.0.288.tgz",
+      "version": "1.0.292",
+      "resolved": "https://registry.npmjs.org/@dpuse/dpuse-shared/-/dpuse-shared-1.0.292.tgz",
       "overridden": false,
       "dependencies": {
         "file-type": {
