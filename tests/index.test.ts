@@ -3,11 +3,12 @@ import { readFile } from 'node:fs/promises';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 // ── DPUse Framework
-import type { ColumnReadingConfig, ParsedRecord, ParseStreamOptions, ParseStreamSummary, StoreValue, ToolConfig } from '@dpuse/dpuse-shared';
+import type { AuditStreamOptions, ColumnReadingConfig, CompleteStreamAuditOptions, ConvertedRecordsChunk } from '@dpuse/dpuse-shared';
 import { constructOtherValueDelimiterId, constructTextDecoder } from '@dpuse/dpuse-shared';
+import type { ConvertStreamOptions, ParsedRecord, ParseStreamOptions, ParseStreamSummary, StoreValue } from '@dpuse/dpuse-shared';
+import type { StreamAudit, ToolConfig } from '@dpuse/dpuse-shared';
 
 // ── Local Framework
-import type { AuditStreamOptions, CompleteStreamAuditOptions, ConvertedRecordsChunk, ConvertStreamOptions, StreamAudit } from '@/index';
 import { listConvertedValues, Tool } from '@/index';
 
 // ── Mocks ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -490,7 +491,13 @@ describe('Tool', () => {
             hasHeaders: undefined,
             valueDelimiterId: ','
         } as const;
-        const completeOptions: CompleteStreamAuditOptions = { countsLeadingRecord: false, dateOrderId: 'dayFirst', decimalSeparatorId: '.', labels: [] };
+        const completeOptions: CompleteStreamAuditOptions = {
+            countsLeadingRecord: false,
+            dateOrderId: 'dayFirst',
+            decimalSeparatorId: '.',
+            declaredColumnConfigs: undefined,
+            labels: []
+        };
 
         async function auditStream(stream: ReadableStream<Uint8Array>, options: Partial<AuditStreamOptions> = {}): Promise<{ recordCounts: number[]; streamAudit: StreamAudit }> {
             const recordCounts: number[] = [];
@@ -551,6 +558,24 @@ describe('Tool', () => {
 
             expect(counted.streamAudit.complete({ ...completeOptions, countsLeadingRecord: true })).toMatchObject({ columns: [{ validValueCount: 2 }], dataRecordCount: 2 });
             expect(wide.streamAudit.complete(completeOptions).columns.map(({ dataTypeId }) => dataTypeId)).toEqual(['numeric', 'unknown']);
+        });
+
+        it('takes the type a source declares for a column, and infers the type of a column it declares none for', async () => {
+            const { streamAudit } = await auditStream(createStream('0123,1,x\n0456,2,3\n'), { hasHeaders: false });
+
+            const { columns } = streamAudit.complete({
+                ...completeOptions,
+                declaredColumnConfigs: [
+                    { dataSubtypeId: undefined, dataTypeId: 'string', label: undefined, name: 'code' },
+                    { dataSubtypeId: undefined, dataTypeId: undefined, label: undefined, name: 'count' },
+                    { dataSubtypeId: 'decimal', dataTypeId: 'numeric', label: undefined, name: 'amount' }
+                ]
+            });
+
+            expect(columns[0]).toMatchObject({ dataSubtypeId: 'plain', dataTypeId: 'string', invalidValueCount: 0, isTypeDeclared: true });
+            expect(columns[1]).toMatchObject({ dataSubtypeId: 'integer', dataTypeId: 'numeric' });
+            expect(columns[1]?.isTypeDeclared).toBeUndefined();
+            expect(columns[2]).toMatchObject({ dataSubtypeId: 'decimal', dataTypeId: 'numeric', invalidValueCount: 1, isTypeDeclared: true });
         });
 
         it('reads text that is not UTF-8 and leaves out a malformed record, as parseStream does', async () => {
@@ -674,6 +699,36 @@ describe('Tool', () => {
 
             expect(chunks).toMatchObject([{ recordCount: 0 }]);
             expect(chunks[0]?.headerRecord).toEqual(['name', null, '']); // Nothing written is null, and an empty quoted value is empty text.
+        });
+
+        it('hands each column over as Arrow keeps it when the store takes Arrow columns', async () => {
+            const columnConfigs = [
+                buildColumn({ dataTypeId: 'string' }),
+                buildColumn({ dataTypeId: 'boolean' }),
+                buildColumn({ dataSubtypeId: 'decimal', dataTypeId: 'numeric' }),
+                buildColumn({ dataSubtypeId: 'integer', dataTypeId: 'numeric' }),
+                buildColumn({ dataSubtypeId: 'date', dataTypeId: 'temporal' }),
+                buildColumn({ dataSubtypeId: 'time', dataTypeId: 'temporal' }),
+                buildColumn({ dataSubtypeId: 'dateTime', dataTypeId: 'temporal' }),
+                buildColumn({ dataTypeId: 'unknown' })
+            ];
+            const text = 'café;true;1.5;7;2024-03-01;12:00:00;2024-03-01T12:00:00Z;x\n;;;;;;;\nab;false;2;9007199254740993;1969-12-31;00:00:01;1969-12-31T23:59:59Z;\n';
+
+            const { chunks } = await convertStream(createStream(text), { columnConfigs, hasHeaders: false, requiresArrowColumns: true });
+
+            const presence = { nullCount: 1, typeId: 'arrow', validity: Uint8Array.of(0b101) };
+            expect(chunks).toHaveLength(1);
+            expect(chunks[0]?.recordCount).toBe(3);
+            expect(chunks[0]?.columns).toEqual([
+                { ...presence, arrowTypeId: 'utf-8', data: new TextEncoder().encode('caféab'), valueOffsets: Int32Array.of(0, 5, 5, 7) },
+                { ...presence, arrowTypeId: 'bool', data: Uint8Array.of(0b001) },
+                { ...presence, arrowTypeId: 'float64', data: Float64Array.of(1.5, 0, 2) },
+                { ...presence, arrowTypeId: 'int64', data: BigInt64Array.of(7n, 0n, 9_007_199_254_740_993n) },
+                { ...presence, arrowTypeId: 'dateDay', data: Int32Array.of(19_783, 0, -1) },
+                { ...presence, arrowTypeId: 'timeMillisecond', data: Int32Array.of(43_200_000, 0, 1000) },
+                { ...presence, arrowTypeId: 'timestampMillisecond', data: BigInt64Array.of(1_709_294_400_000n, 0n, -1000n) },
+                { typeId: 'unknown' }
+            ]);
         });
 
         it('rejects with the reason when aborted', async () => {

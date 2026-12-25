@@ -1,8 +1,9 @@
 // ── DPUse Framework
-import type { ColumnAuditConfig, ColumnReadingConfig, DateOrderId, DecimalSeparatorId, ParsedRecord, ParsedRecordsChunk } from '@dpuse/dpuse-shared';
+import type { AuditStreamOptions, ColumnReadingConfig, ConvertedColumn, ConvertedRecordsChunk } from '@dpuse/dpuse-shared';
 import { ConnectorError, constructTextDecoder, getValueDelimiterCharacter, ignoreErrors, parseDelimitedPreview } from '@dpuse/dpuse-shared'; // TODO: This should be  Module or Tool error?
-import type { ParsePreviewOptions, ParsePreviewResult, ParserInterface, ParseStreamOptions, ParseStreamSummary } from '@dpuse/dpuse-shared';
-import type { SampleIssue, StoreValue, ToolConfig, ValueDelimiterId } from '@dpuse/dpuse-shared';
+import type { ConvertStreamOptions, ParseStreamOptions, ParseStreamSummary, SampleIssue, StoreValue, StreamAudit } from '@dpuse/dpuse-shared';
+import type { ParsedRecord, ParsedRecordsChunk, ParsePreviewOptions, ParsePreviewResult, ParserInterface } from '@dpuse/dpuse-shared';
+import type { StreamAuditResult, ToolConfig, ValueDelimiterId } from '@dpuse/dpuse-shared';
 
 // ── Local Framework
 import type * as RustModule from '../rust/dpuse_tool_rust_csv_core_parser/pkg/dpuse_tool_rust_csv_core_parser.js';
@@ -24,66 +25,6 @@ interface RecordIssue {
     lineNumber: number;
     value: string | undefined;
 }
-
-// ── Audit Stream
-export interface AuditStreamOptions extends ParseStreamOptions {
-    hasHeaders: boolean | undefined; // False counts the first record as data. Otherwise it is held back for the caller to decide.
-}
-
-// What an audit read, before its columns are completed. The caller decides whether the record held back is a header,
-// from each column's counts by type key, then completes the columns or discards them. One of the two must be called,
-// because the columns are held in WebAssembly memory until then.
-export interface StreamAudit {
-    complete: (options: CompleteStreamAuditOptions) => StreamAuditResult;
-    discard: () => void;
-    inferenceCounts: Record<string, number>[]; // Without the numbers whose decimal separator the column has yet to settle.
-    leadingRecord: ParsedRecord | undefined; // The first record, when it was held back.
-    summary: ParseStreamSummary;
-}
-
-export interface CompleteStreamAuditOptions {
-    countsLeadingRecord: boolean; // The record held back is data, not a header.
-    dateOrderId: DateOrderId; // The locale's, which settles a column whose dates prove neither order.
-    decimalSeparatorId: DecimalSeparatorId; // The locale's, which settles a column whose numbers prove neither separator.
-    labels: string[]; // The columns' names, by position, which can support a column's holding categories.
-}
-
-export interface StreamAuditResult {
-    columns: StreamAuditColumn[];
-    dataRecordCount: number;
-}
-
-// What the audit found in a column, under the names 'ColumnAuditConfig' gives them. The label, whether the column has
-// missing values and the column of its units are left to the caller, which is handed what it needs to work them out.
-export interface StreamAuditColumn extends Partial<Omit<ColumnAuditConfig, 'hasMissingValues' | 'label' | 'leadingInferenceCounts'>> {
-    plainNumberValueCount: number; // Numbers with no percent sign.
-    unitCounts: [string, number][]; // By unit, in the order each was first counted: a currency as written, or '%'.
-    valueCount: number; // Values that are not void, valid or not.
-}
-
-// ── Convert Stream
-export interface ConvertStreamOptions extends ParseStreamOptions {
-    columnConfigs: ColumnReadingConfig[];
-    hasHeaders: boolean; // The first record is a header, so it is left out.
-}
-
-// The records read from one slice of the stream, a column at a time, each value already read as its column's type.
-export interface ConvertedRecordsChunk {
-    columns: ConvertedColumn[];
-    headerRecord?: ParsedRecord; // The header left out, on the first chunk only, for the caller to check against the one it expects.
-    invalidValueCounts: number[]; // By column, the values that hold something and do not fit the column's type, which are left out.
-    recordCount: number;
-}
-
-// A column's values. 'states' has one entry for each record: 0 for no value and 1 for a value. A boolean is 1 for true
-// and 2 for false. A number's 2 means a whole number too large to be exact as a number, held in 'bigInts', which has
-// only those, in record order.
-export type ConvertedColumn =
-    | { states: Uint8Array; typeId: 'boolean' }
-    | { bigInts: BigInt64Array; numbers: Float64Array; states: Uint8Array; typeId: 'numeric' }
-    | { milliseconds: Float64Array; states: Uint8Array; typeId: 'temporal' }
-    | { typeId: 'text'; values: (string | null)[] }
-    | { typeId: 'unknown' };
 
 export interface CsvProcessingOptions {
     delimiter?: string;
@@ -254,8 +195,16 @@ export class Tool implements ParserInterface {
             if (finalRecordCount > 0) yield { recordCount: finalRecordCount };
             const streamAudit: StreamAudit = {
                 // Completing frees the auditor, so there is nothing left to discard.
-                complete: ({ countsLeadingRecord, dateOrderId, decimalSeparatorId, labels }) =>
-                    recordAuditor.complete(countsLeadingRecord, decimalSeparatorId === ',', dateOrderId === 'dayFirst', labels) as StreamAuditResult,
+                complete: ({ countsLeadingRecord, dateOrderId, decimalSeparatorId, declaredColumnConfigs = [], labels }) =>
+                    // A column's declared type and subtype cross as text, empty where the source states none.
+                    recordAuditor.complete(
+                        countsLeadingRecord,
+                        decimalSeparatorId === ',',
+                        dateOrderId === 'dayFirst',
+                        labels,
+                        declaredColumnConfigs.map(({ dataTypeId }) => dataTypeId ?? ''),
+                        declaredColumnConfigs.map(({ dataSubtypeId }) => dataSubtypeId ?? '')
+                    ) as StreamAuditResult,
                 discard: () => {
                     recordAuditor.free();
                 },
@@ -289,7 +238,7 @@ export class Tool implements ParserInterface {
         const recordConverter = new RecordConverter(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders, kinds, sourceIndexes, recordsPerChunk);
         let isHeaderPending = options.hasHeaders;
         const takeChunk = (batch: RustModule.ConvertedBatch): ConvertedRecordsChunk => {
-            const chunk = unpackConvertedBatch(batch, columnConfigs);
+            const chunk = unpackConvertedBatch(batch, columnConfigs, options.requiresArrowColumns === true);
             const headerRecord = isHeaderPending ? (recordConverter.leadingRecord() as (string | undefined)[] | undefined) : undefined;
             if (headerRecord == null) return chunk;
             isHeaderPending = false;
@@ -395,9 +344,11 @@ export class Tool implements ParserInterface {
 // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 // The values of a converted column, one for each record, for a receiver that takes records value by value. A date, a
-// time or both is a 'Date'.
+// time or both is a 'Date'. An Arrow column is for a store that takes it whole, so it is refused.
 export function listConvertedValues(column: ConvertedColumn, recordCount: number): StoreValue[] {
     switch (column.typeId) {
+        case 'arrow':
+            throw new Error('An Arrow column has no values to list.');
         case 'boolean':
             return Array.from(column.states, (state) => (state === STATE_NULL ? null : state === STATE_VALUE));
         case 'numeric': {
@@ -469,10 +420,11 @@ function buildColumnKind(columnConfig: ColumnReadingConfig): number {
 }
 
 // Takes each column's parts out of the batch, which is freed once read. Only text is built value by value.
-function unpackConvertedBatch(batch: RustModule.ConvertedBatch, columnConfigs: ColumnReadingConfig[]): ConvertedRecordsChunk {
+function unpackConvertedBatch(batch: RustModule.ConvertedBatch, columnConfigs: ColumnReadingConfig[], requiresArrowColumns: boolean): ConvertedRecordsChunk {
     const { recordCount } = batch;
     const invalidValueCounts = [...batch.invalidValueCounts()];
     const columns = columnConfigs.map((columnConfig, columnIndex): ConvertedColumn => {
+        if (requiresArrowColumns) return unpackArrowColumn(batch, columnConfig, columnIndex);
         const typeId = columnConfig.derivedFromColumnIndex == null ? columnConfig.dataTypeId : 'string';
         switch (typeId) {
             case 'boolean':
@@ -500,6 +452,46 @@ function unpackConvertedBatch(batch: RustModule.ConvertedBatch, columnConfigs: C
     });
     batch.free();
     return { columns, invalidValueCounts, recordCount };
+}
+
+// A column as Apache Arrow keeps it, in the Arrow type a store gives a column of its type, so the store takes the
+// blocks as they are and no value is read here. A column's values are taken before its nulls are counted, because a
+// time that is not a moment has no value.
+function unpackArrowColumn(batch: RustModule.ConvertedBatch, columnConfig: ColumnReadingConfig, columnIndex: number): ConvertedColumn {
+    const { dataSubtypeId } = columnConfig;
+    const typeId = columnConfig.derivedFromColumnIndex == null ? columnConfig.dataTypeId : 'string';
+    const takePresence = (): { nullCount: number; typeId: 'arrow'; validity: Uint8Array } => {
+        return { nullCount: batch.countArrowNulls(columnIndex), typeId: 'arrow', validity: batch.takeArrowValidity(columnIndex) };
+    };
+    switch (typeId) {
+        case 'boolean': {
+            const data = batch.takeArrowBooleans(columnIndex);
+            return { ...takePresence(), arrowTypeId: 'bool', data };
+        }
+        case 'numeric': {
+            if (dataSubtypeId === 'integer' || dataSubtypeId === 'bigint') {
+                const data = batch.takeArrowWholeNumbers(columnIndex);
+                return { ...takePresence(), arrowTypeId: 'int64', data };
+            }
+            const data = batch.takeArrowNumbers(columnIndex);
+            return { ...takePresence(), arrowTypeId: 'float64', data };
+        }
+        case 'temporal': {
+            if (dataSubtypeId === 'date' || dataSubtypeId === 'time') {
+                const data = batch.takeArrowDays(columnIndex, dataSubtypeId === 'time');
+                return { ...takePresence(), arrowTypeId: dataSubtypeId === 'time' ? 'timeMillisecond' : 'dateDay', data };
+            }
+            const data = batch.takeArrowTimestamps(columnIndex);
+            return { ...takePresence(), arrowTypeId: 'timestampMillisecond', data };
+        }
+        case 'string': {
+            const valueOffsets = batch.takeArrowTextOffsets(columnIndex); // Taken before the text they are worked out from.
+            const data = batch.takeArrowTextBytes(columnIndex);
+            return { ...takePresence(), arrowTypeId: 'utf-8', data, valueOffsets };
+        }
+        case 'unknown':
+            return { typeId };
+    }
 }
 
 // The Rust reader splits on one byte, so a delimiter the user typed must be one ASCII character. Anything longer is

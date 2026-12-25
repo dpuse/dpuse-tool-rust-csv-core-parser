@@ -25,6 +25,14 @@ pub struct ColumnLocale {
     pub decimal_separator_id: DecimalSeparatorId,
 }
 
+/// The type a column's source states, as a database or a schema file does, which the column takes in place of the one
+/// its values suggest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeclaredType {
+    pub data_subtype_id: Option<&'static str>, // None to take the type's default subtype.
+    pub data_type_id: DataTypeId,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FormatIssueId {
     BooleanPairMixed,
@@ -70,6 +78,7 @@ pub struct ColumnSummary {
     pub invalid_frequent_values: Vec<(String, u64)>,   // Most frequent first.
     pub invalid_value_count: Option<u64>,
     pub invalid_values: Vec<(String, &'static str)>,   // A sample of the values that do not fit, each with the type key it was read as.
+    pub is_type_declared: bool,                        // The source states the column's type, so it was taken, not inferred.
     pub is_categorical: Option<bool>,                  // None for a text column with too few values to tell.
     pub null_value_count: u64,
     pub null_word_value_count: Option<u64>,            // Only for a text column, which keeps null words as values.
@@ -248,7 +257,7 @@ impl ColumnTally {
         let classification = match counted_value_id {
             Some(counted_value_id) => self.profile.read_classification(counted_value_id),
             None => match classify_trimmed_value(trimmed_value) {
-                Some(classification) => Rc::new(classification),
+                Some(classification) => self.profile.share_classification(classification),
                 None => {
                     if trimmed_value.is_empty() {
                         self.counts.blank_value_count += 1;
@@ -272,8 +281,9 @@ impl ColumnTally {
     }
 
     /// Settles how the column reads ambiguous values, then chooses its type. 'label' is the column's name, which can
-    /// support its holding categories. 'data_record_count' is how many records the column was read from.
-    pub fn complete(mut self, locale: ColumnLocale, label: &str, data_record_count: u64) -> ColumnSummary {
+    /// support its holding categories. 'data_record_count' is how many records the column was read from. 'declared_type'
+    /// is the type the column's source states, which is taken in place of the one its values suggest.
+    pub fn complete(mut self, locale: ColumnLocale, label: &str, data_record_count: u64, declared_type: Option<DeclaredType>) -> ColumnSummary {
         let mut summary = ColumnSummary {
             blank_value_count: self.counts.blank_value_count,
             data_subtype_id: None,
@@ -289,6 +299,7 @@ impl ColumnTally {
             invalid_value_count: None,
             invalid_values: Vec::new(),
             is_categorical: None,
+            is_type_declared: false,
             null_value_count: 0,
             null_word_value_count: None,
             numeric_readings: None,
@@ -309,7 +320,10 @@ impl ColumnTally {
         counts.settle_decimal_separator(&mut summary, locale);
         counts.settle_date_order(&mut summary, locale);
         counts.settle_compact_temporal_values(&mut self.profile);
-        let text_format_id = counts.apply_column_type(&mut summary, &self.profile);
+        let text_format_id = match declared_type {
+            Some(declared_type) => counts.apply_declared_type(&mut summary, declared_type),
+            None => counts.apply_column_type(&mut summary, &self.profile),
+        };
         if matches!(summary.data_type_id, DataTypeId::Boolean | DataTypeId::Numeric | DataTypeId::Temporal) {
             summary.format_issue_ids.get_or_insert_with(Vec::new); // Checked and clear, unlike a column whose format was not checked.
         }
@@ -632,6 +646,36 @@ impl TallyCounts {
             self.increase_format_count(FormatGroup::Type(type_key), format, count);
         }
         profile.settle_compact_temporal_values();
+    }
+
+    // A source such as a database states a column's type, so the column takes it however its values read. Values that
+    // do not read as that type are invalid, as in an inferred column. Text fits every value. A column with no values
+    // still takes the type, because the source says what it holds. Gives the text subtype, when the type is one.
+    fn apply_declared_type(&mut self, summary: &mut ColumnSummary, declared_type: DeclaredType) -> Option<TextFormatId> {
+        let data_type_id = declared_type.data_type_id;
+        let default_subtype_id = match data_type_id {
+            DataTypeId::String => Some("plain"),
+            DataTypeId::Numeric => Some("integer"),
+            DataTypeId::Temporal => Some("dateTime"),
+            DataTypeId::Boolean | DataTypeId::Unknown => None,
+        };
+        summary.data_type_id = data_type_id;
+        summary.data_subtype_id = declared_type.data_subtype_id.or(default_subtype_id);
+        summary.is_type_declared = true;
+        if data_type_id != DataTypeId::Numeric {
+            summary.decimal_separator_id = None;
+        }
+        if data_type_id != DataTypeId::Temporal {
+            summary.date_order_id = None;
+        }
+        if data_type_id == DataTypeId::String {
+            summary.format_issue_ids = None;
+            summary.invalid_value_count = Some(0);
+            return summary.data_subtype_id.and_then(TextFormatId::from_id);
+        }
+        let fit_count: u64 = self.inference_counts.iter().filter(|(type_key, _)| read_data_type(type_key) == data_type_id).map(|(_, count)| count).sum();
+        summary.invalid_value_count = Some(self.value_count - fit_count);
+        None
     }
 
     // A column takes the main type enough of its values have, and the widest subtype present, so every value that fits

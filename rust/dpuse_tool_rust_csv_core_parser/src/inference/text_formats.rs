@@ -28,6 +28,11 @@ pub enum TextFormatId {
 }
 
 impl TextFormatId {
+    /// The text subtype with this id, such as 'email'. None for 'plain' and for the subtypes of other types.
+    pub fn from_id(id: &str) -> Option<TextFormatId> {
+        TEXT_FORMAT_IDS.into_iter().find(|text_format_id| text_format_id.as_str() == id)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             TextFormatId::CountryCode => "countryCode",

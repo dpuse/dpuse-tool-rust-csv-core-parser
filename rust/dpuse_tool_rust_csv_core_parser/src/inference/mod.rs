@@ -17,7 +17,7 @@ mod unicode_tables;
 pub mod value_distribution;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 // ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 

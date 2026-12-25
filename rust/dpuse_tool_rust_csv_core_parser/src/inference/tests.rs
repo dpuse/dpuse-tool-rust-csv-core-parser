@@ -53,7 +53,7 @@ fn audits_each_column_case() {
         for value in values {
             tally.tally_value(value.as_str());
         }
-        let actual = describe_column(&tally.complete(read_locale(case["locale"].as_str().unwrap()), "Column 1", values.len() as u64));
+        let actual = describe_column(&tally.complete(read_locale(case["locale"].as_str().unwrap()), "Column 1", values.len() as u64, None));
         if actual != case["expected"] {
             failures.push(format!("{}\n  expected {}\n  actual   {actual}", case["name"], case["expected"]));
         }
@@ -111,14 +111,14 @@ fn converts_values_as_their_column_reads_them() {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-fn read_fixture() -> Value {
+pub(crate) fn read_fixture() -> Value {
     let path = std::env::var("INFERENCE_CASES_PATH").unwrap_or_else(|_| format!("{}/../../../../dpuse-engine/tests/fixtures/inferenceCases.json", env!("CARGO_MANIFEST_DIR")));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("The inference cases were not found at '{path}'. Set INFERENCE_CASES_PATH to the file. {error}"));
     serde_json::from_str(&text).unwrap()
 }
 
 // How the browser writes numbers and dates in each locale the cases use.
-fn read_locale(locale: &str) -> ColumnLocale {
+pub(crate) fn read_locale(locale: &str) -> ColumnLocale {
     match locale {
         "de-DE" => ColumnLocale { date_order_id: DateOrderId::DayFirst, decimal_separator_id: DecimalSeparatorId::Comma },
         "en-GB" => ColumnLocale { date_order_id: DateOrderId::DayFirst, decimal_separator_id: DecimalSeparatorId::Point },

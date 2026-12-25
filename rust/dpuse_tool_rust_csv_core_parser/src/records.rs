@@ -9,8 +9,9 @@ use wasm_bindgen::prelude::*;
 
 use crate::inference::classification::is_void_value;
 use crate::inference::column_profile::ValueDistribution;
-use crate::inference::column_tally::{ColumnLocale, ColumnSummary, ColumnTally, DateReading, NumericReading};
+use crate::inference::column_tally::{ColumnLocale, ColumnSummary, ColumnTally, DateReading, DeclaredType, NumericReading};
 use crate::inference::conversion::{ColumnConversion, StoreValue, convert_value, derive_unit};
+use crate::inference::text_formats::TextFormatId;
 use crate::inference::{DataTypeId, DateOrderId, DecimalSeparatorId, trim};
 use crate::{RecordBatch, RecordReader};
 
@@ -66,6 +67,8 @@ struct ColumnOutput<'a> {
     invalid_values: Pairs<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     is_categorical: Option<bool>,
+    #[serde(skip_serializing_if = "is_false")]
+    is_type_declared: bool,
     null_value_count: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     null_word_value_count: Option<u64>,
@@ -239,6 +242,8 @@ const KIND_MONTH_FIRST_FLAG: u16 = 1 << 7;
 const KIND_BLANK_VALUES_ARE_EMPTY_FLAG: u16 = 1 << 8;
 const KIND_NULL_WORDS_ARE_EMPTY_FLAG: u16 = 1 << 9;
 
+const MILLISECONDS_PER_DAY: f64 = 86_400_000.0;
+
 const STATE_NULL: u8 = 0;
 const STATE_VALUE: u8 = 1; // For a boolean, true.
 const STATE_OTHER: u8 = 2; // For a boolean, false. For a number, one held in 'big_ints'.
@@ -321,13 +326,24 @@ impl RecordAuditor {
     /// Completes every column and frees the auditor. 'counts_leading_record' says the record held back is data, so it
     /// is counted, last, as the TypeScript audit counts it. The decimal separator and the date order are the locale's,
     /// which settle a column whose values prove neither. 'labels' are the columns' names, which can support a column's
-    /// holding categories.
-    pub fn complete(mut self, counts_leading_record: bool, is_decimal_comma: bool, is_day_first: bool, labels: Vec<String>) -> Result<JsValue, JsValue> {
+    /// holding categories. 'declared_type_ids' and 'declared_subtype_ids' are the types the item's source states, by
+    /// column, each empty where it states none. A column with one takes it in place of the type its values suggest.
+    pub fn complete(
+        mut self,
+        counts_leading_record: bool,
+        is_decimal_comma: bool,
+        is_day_first: bool,
+        labels: Vec<String>,
+        declared_type_ids: Vec<String>,
+        declared_subtype_ids: Vec<String>,
+    ) -> Result<JsValue, JsValue> {
         let locale = ColumnLocale {
             date_order_id: if is_day_first { DateOrderId::DayFirst } else { DateOrderId::MonthFirst },
             decimal_separator_id: if is_decimal_comma { DecimalSeparatorId::Comma } else { DecimalSeparatorId::Point },
         };
-        let (data_record_count, summaries) = self.complete_columns(counts_leading_record, locale, &labels);
+        let declared_types: Vec<Option<DeclaredType>> =
+            declared_type_ids.iter().enumerate().map(|(column_index, type_id)| read_declared_type(type_id, declared_subtype_ids.get(column_index).map_or("", String::as_str))).collect();
+        let (data_record_count, summaries) = self.complete_columns(counts_leading_record, locale, &labels, &declared_types);
         serialize(&AuditOutput { columns: summaries.iter().map(describe_column).collect(), data_record_count })
     }
 }
@@ -456,6 +472,82 @@ impl ConvertedBatch {
     pub fn take_text_ends(&mut self, column_index: usize) -> Vec<u32> {
         core::mem::take(&mut self.columns[column_index].text_ends)
     }
+
+    // ── Arrow ─ A column as Apache Arrow keeps it, for a store that takes Arrow, so no value is read in JavaScript. A
+    // column's values are taken before its validity, because a time that is not a moment has no value.
+
+    /// A bit for each record, lowest bit first, set where the column has a value.
+    #[wasm_bindgen(js_name = takeArrowValidity)]
+    pub fn take_arrow_validity(&mut self, column_index: usize) -> Vec<u8> {
+        pack_bits(&self.columns[column_index].states, |state| state != STATE_NULL)
+    }
+
+    #[wasm_bindgen(js_name = countArrowNulls)]
+    pub fn count_arrow_nulls(&self, column_index: usize) -> u32 {
+        self.columns[column_index].states.iter().filter(|state| **state == STATE_NULL).count() as u32
+    }
+
+    /// A bit for each record, set for true.
+    #[wasm_bindgen(js_name = takeArrowBooleans)]
+    pub fn take_arrow_booleans(&mut self, column_index: usize) -> Vec<u8> {
+        pack_bits(&self.columns[column_index].states, |state| state == STATE_VALUE)
+    }
+
+    /// Decimal numbers. A whole number too large to be exact as a number is written as the nearest number.
+    #[wasm_bindgen(js_name = takeArrowNumbers)]
+    pub fn take_arrow_numbers(&mut self, column_index: usize) -> Vec<f64> {
+        let column = &mut self.columns[column_index];
+        let mut big_ints = column.big_ints.iter();
+        for (number, state) in column.numbers.iter_mut().zip(&column.states) {
+            if *state == STATE_OTHER {
+                *number = big_ints.next().copied().unwrap_or(0) as f64;
+            }
+        }
+        core::mem::take(&mut column.numbers)
+    }
+
+    /// Whole numbers, each exact in 64 bits.
+    #[wasm_bindgen(js_name = takeArrowWholeNumbers)]
+    pub fn take_arrow_whole_numbers(&mut self, column_index: usize) -> Vec<i64> {
+        let column = &self.columns[column_index];
+        let mut big_ints = column.big_ints.iter();
+        let read_whole_number = |(number, state): (&f64, &u8)| if *state == STATE_OTHER { big_ints.next().copied().unwrap_or(0) } else { *number as i64 };
+        column.numbers.iter().zip(&column.states).map(read_whole_number).collect()
+    }
+
+    /// Dates as day numbers since 1970, or with 'is_time' times as the milliseconds of their day.
+    #[wasm_bindgen(js_name = takeArrowDays)]
+    pub fn take_arrow_days(&mut self, column_index: usize, is_time: bool) -> Vec<i32> {
+        let column = &mut self.columns[column_index];
+        clear_states_without_a_moment(column);
+        let read_day = |milliseconds: &f64| {
+            let milliseconds = round_as_javascript(*milliseconds);
+            (if is_time { milliseconds.rem_euclid(MILLISECONDS_PER_DAY) } else { (milliseconds / MILLISECONDS_PER_DAY).floor() }) as i32
+        };
+        column.numbers.iter().map(read_day).collect()
+    }
+
+    /// Dates and times as milliseconds since 1970.
+    #[wasm_bindgen(js_name = takeArrowTimestamps)]
+    pub fn take_arrow_timestamps(&mut self, column_index: usize) -> Vec<i64> {
+        let column = &mut self.columns[column_index];
+        clear_states_without_a_moment(column);
+        column.numbers.iter().map(|milliseconds| round_as_javascript(*milliseconds) as i64).collect()
+    }
+
+    /// Where each value of the column's text starts, in bytes, and where the last ends. Taken before the text.
+    #[wasm_bindgen(js_name = takeArrowTextOffsets)]
+    pub fn take_arrow_text_offsets(&mut self, column_index: usize) -> Vec<i32> {
+        let column = &self.columns[column_index];
+        let value_byte_ends = list_value_byte_ends(&column.text, &column.text_ends);
+        core::iter::once(0).chain(value_byte_ends.iter().map(|value_byte_end| *value_byte_end as i32)).collect()
+    }
+
+    /// The column's text as one run of UTF-8 bytes.
+    #[wasm_bindgen(js_name = takeArrowTextBytes)]
+    pub fn take_arrow_text_bytes(&mut self, column_index: usize) -> Vec<u8> {
+        core::mem::take(&mut self.columns[column_index].text).into_bytes()
+    }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -517,7 +609,7 @@ impl RecordAuditor {
 
     // A record held back still gives the item its columns, so a header wider than every record under it has a column
     // for each of its values.
-    fn complete_columns(&mut self, counts_leading_record: bool, locale: ColumnLocale, labels: &[String]) -> (u64, Vec<ColumnSummary>) {
+    fn complete_columns(&mut self, counts_leading_record: bool, locale: ColumnLocale, labels: &[String], declared_types: &[Option<DeclaredType>]) -> (u64, Vec<ColumnSummary>) {
         if let Some(leading_record) = self.leading_record.take() {
             if counts_leading_record {
                 self.data_record_count += 1;
@@ -530,10 +622,26 @@ impl RecordAuditor {
         let summaries = core::mem::take(&mut self.tallies)
             .into_iter()
             .enumerate()
-            .map(|(column_index, tally)| tally.complete(locale, labels.get(column_index).map_or("", String::as_str), data_record_count))
+            .map(|(column_index, tally)| tally.complete(locale, labels.get(column_index).map_or("", String::as_str), data_record_count, declared_types.get(column_index).copied().flatten()))
             .collect();
         (data_record_count, summaries)
     }
+}
+
+// The type a source states for a column, from the ids JavaScript hands over. None when it states no type. A subtype
+// that is not one of the type's own is left out, so the column takes the type's default.
+fn read_declared_type(type_id: &str, subtype_id: &str) -> Option<DeclaredType> {
+    const NUMERIC_SUBTYPE_IDS: [&str; 3] = ["integer", "decimal", "bigint"];
+    const TEMPORAL_SUBTYPE_IDS: [&str; 3] = ["date", "dateTime", "time"];
+    let find_subtype_id = |subtype_ids: &[&'static str]| subtype_ids.iter().copied().find(|id| *id == subtype_id);
+    let (data_type_id, data_subtype_id) = match type_id {
+        "boolean" => (DataTypeId::Boolean, None),
+        "numeric" => (DataTypeId::Numeric, find_subtype_id(&NUMERIC_SUBTYPE_IDS)),
+        "string" => (DataTypeId::String, if subtype_id == "plain" { Some("plain") } else { TextFormatId::from_id(subtype_id).map(TextFormatId::as_str) }),
+        "temporal" => (DataTypeId::Temporal, find_subtype_id(&TEMPORAL_SUBTYPE_IDS)),
+        _ => return None,
+    };
+    Some(DeclaredType { data_subtype_id, data_type_id })
 }
 
 // Every value of a record has a column, the ones with nothing written included.
@@ -562,6 +670,7 @@ fn describe_column(summary: &ColumnSummary) -> ColumnOutput<'_> {
         invalid_value_count: summary.invalid_value_count,
         invalid_values: Pairs(&summary.invalid_values),
         is_categorical: summary.is_categorical,
+        is_type_declared: summary.is_type_declared,
         null_value_count: summary.null_value_count,
         null_word_value_count: summary.null_word_value_count,
         numeric_readings: summary.numeric_readings.as_ref().map(|readings| NumericReadingsOutput { comma: describe_numeric_reading(&readings.comma), point: describe_numeric_reading(&readings.point) }),
@@ -719,6 +828,31 @@ impl RecordConverter {
     }
 }
 
+// A bit for each state, lowest bit first, set where 'is_set' says, as Arrow keeps a column of bits.
+fn pack_bits(states: &[u8], is_set: impl Fn(u8) -> bool) -> Vec<u8> {
+    let mut bits = vec![0u8; states.len().div_ceil(8)];
+    for (index, state) in states.iter().enumerate() {
+        if is_set(*state) {
+            bits[index >> 3] |= 1 << (index & 7);
+        }
+    }
+    bits
+}
+
+// A time that is not a moment, such as one out of range, has no value in a store.
+fn clear_states_without_a_moment(column: &mut ConvertedColumn) {
+    for (milliseconds, state) in column.numbers.iter().zip(&mut column.states) {
+        if !milliseconds.is_finite() {
+            *state = STATE_NULL;
+        }
+    }
+}
+
+// JavaScript's 'Math.round' takes a half towards positive infinity, where Rust's 'round' takes it away from zero.
+fn round_as_javascript(number: f64) -> f64 {
+    (number + 0.5).floor()
+}
+
 impl ConvertedColumn {
     fn push_value(&mut self, store_value: Option<StoreValue>, data_type_id: DataTypeId) {
         match store_value {
@@ -758,6 +892,7 @@ impl ConvertedColumn {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inference::tests::{read_fixture, read_locale};
 
     const LOCALE: ColumnLocale = ColumnLocale { date_order_id: DateOrderId::DayFirst, decimal_separator_id: DecimalSeparatorId::Point };
 
@@ -769,7 +904,7 @@ mod tests {
         assert_eq!(auditor.finish(true), 0);
         assert_eq!(auditor.leading_record, Some(vec![Some("Name".to_string()), Some("Amount".to_string()), Some("Café".to_string())]));
 
-        let (data_record_count, summaries) = auditor.complete_columns(false, LOCALE, &["Name".to_string(), "Amount".to_string()]);
+        let (data_record_count, summaries) = auditor.complete_columns(false, LOCALE, &["Name".to_string(), "Amount".to_string()], &[]);
         assert_eq!(data_record_count, 3);
         assert_eq!(summaries.len(), 4);
         assert_eq!((summaries[0].data_type_id, summaries[0].valid_value_count), (DataTypeId::String, 3));
@@ -784,20 +919,20 @@ mod tests {
         let mut auditor = RecordAuditor::new(b';', true);
         auditor.push_chunk(b"1;2\n3;4\n");
         auditor.finish(true);
-        let (data_record_count, summaries) = auditor.complete_columns(true, LOCALE, &[]);
+        let (data_record_count, summaries) = auditor.complete_columns(true, LOCALE, &[], &[]);
         assert_eq!((data_record_count, summaries[0].valid_value_count), (2, 2));
 
         let mut auditor = RecordAuditor::new(b',', true);
         auditor.push_chunk(b"a,b,c\n1\n");
         auditor.finish(true);
-        let (_, summaries) = auditor.complete_columns(false, LOCALE, &[]);
+        let (_, summaries) = auditor.complete_columns(false, LOCALE, &[], &[]);
         assert_eq!(summaries.iter().map(|summary| summary.data_type_id).collect::<Vec<_>>(), vec![DataTypeId::Numeric, DataTypeId::Unknown, DataTypeId::Unknown]);
 
         let mut auditor = RecordAuditor::new(b',', false);
         auditor.push_chunk(b"1\n2\n");
         auditor.finish(true);
         assert_eq!(auditor.leading_record, None);
-        assert_eq!(auditor.complete_columns(false, LOCALE, &[]).0, 2);
+        assert_eq!(auditor.complete_columns(false, LOCALE, &[], &[]).0, 2);
     }
 
     #[test]
@@ -818,6 +953,106 @@ mod tests {
         assert_eq!((batch.take_numbers(5), batch.take_big_ints(5), batch.take_states(5)), (vec![0.0, 0.0, 7.0, 0.0], vec![9_007_199_254_740_993], vec![2, 0, 1, 0]));
         assert_eq!(batch.take_states(6), vec![0, 0, 0, 0]);
         assert_eq!(converter.finish(true).record_count(), 0);
+    }
+
+    // The profile cases the TypeScript is held to as well, in `dpuse-engine/tests/fixtures/inferenceCases.json`. Each
+    // column is described as it is handed to JavaScript, so the names and shapes of its items are checked too.
+    #[test]
+    fn profiles_each_column_case_as_it_is_handed_over() {
+        const PROFILE_KEYS: [&str; 22] = [
+            "validDistinctValueCount",
+            "validFrequentValues",
+            "validLeastFrequentValues",
+            "validSingleValueCount",
+            "validIsUnique",
+            "validCountsAreEstimated",
+            "validLowestValues",
+            "validHighestValues",
+            "validValueBins",
+            "validValueBinScaleId",
+            "validValueBinOutliers",
+            "validMinSize",
+            "validMaxSize",
+            "validMinWholeDigits",
+            "validMaxWholeDigits",
+            "validMinDecimals",
+            "validMaxDecimals",
+            "invalidDistinctValueCount",
+            "invalidFrequentValues",
+            "invalidValues",
+            "numericReadings",
+            "dateReadings",
+        ];
+        let fixture = read_fixture();
+        let mut failures = Vec::new();
+        for case in fixture["profileCases"].as_array().unwrap() {
+            let values = case["values"].as_array().unwrap();
+            let mut tally = ColumnTally::new();
+            for value in values {
+                tally.tally_value(value.as_str());
+            }
+            let summary = tally.complete(read_locale(case["locale"].as_str().unwrap()), "Column 1", values.len() as u64, None);
+            let described = serde_json::to_value(describe_column(&summary)).unwrap();
+            let actual: serde_json::Map<String, serde_json::Value> =
+                PROFILE_KEYS.iter().filter_map(|key| described.get(*key).map(|value| (key.to_string(), read_numbers_alike(value)))).collect();
+            let expected = read_numbers_alike(&case["expected"]);
+            if serde_json::Value::Object(actual.clone()) != expected {
+                failures.push(format!("{}\n  expected {expected}\n  actual   {}", case["name"], serde_json::Value::Object(actual)));
+            }
+        }
+        assert!(failures.is_empty(), "{} profile cases differ:\n{}", failures.len(), failures.join("\n"));
+    }
+
+    // A count is a whole number here and any number in JavaScript, so 3 and 3.0 are read as the same number.
+    fn read_numbers_alike(value: &serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::Number(number) => serde_json::json!(number.as_f64()),
+            serde_json::Value::Array(items) => serde_json::Value::Array(items.iter().map(read_numbers_alike).collect()),
+            serde_json::Value::Object(entries) => serde_json::Value::Object(entries.iter().map(|(key, entry)| (key.clone(), read_numbers_alike(entry))).collect()),
+            other => other.clone(),
+        }
+    }
+
+    #[test]
+    fn takes_the_type_a_source_states_and_counts_the_values_that_do_not_fit_it() {
+        let mut auditor = RecordAuditor::new(b',', false);
+        auditor.push_chunk(b"1,2024-01-05,7,a@b.co\nx,2024-02-06,8,no\n3,,9,c@d.org\n");
+        auditor.finish(true);
+        let declared_types = [
+            read_declared_type("numeric", "decimal"),
+            read_declared_type("string", ""),
+            read_declared_type("", ""),
+            read_declared_type("string", "email"),
+        ];
+        let (_, summaries) = auditor.complete_columns(false, LOCALE, &[], &declared_types);
+
+        // 'x' is not a number, so it is invalid. Text fits every value, dates included.
+        assert_eq!((summaries[0].data_type_id, summaries[0].data_subtype_id, summaries[0].invalid_value_count, summaries[0].is_type_declared), (DataTypeId::Numeric, Some("decimal"), Some(1), true));
+        assert_eq!((summaries[1].data_type_id, summaries[1].data_subtype_id, summaries[1].invalid_value_count, summaries[1].is_type_declared), (DataTypeId::String, Some("plain"), Some(0), true));
+        assert_eq!((summaries[2].data_type_id, summaries[2].data_subtype_id, summaries[2].is_type_declared), (DataTypeId::Numeric, Some("integer"), false));
+        assert_eq!((summaries[3].data_type_id, summaries[3].data_subtype_id, summaries[3].is_type_declared), (DataTypeId::String, Some("email"), true));
+    }
+
+    #[test]
+    fn hands_over_each_column_as_arrow_keeps_it() {
+        let kinds = [KIND_TEXT, KIND_BOOLEAN, KIND_NUMERIC, KIND_NUMERIC | KIND_WHOLE_NUMBER_FLAG, KIND_TEMPORAL, KIND_TEMPORAL, KIND_TEMPORAL];
+        let mut converter = RecordConverter::new(b',', false, &kinds, &[0, 1, 2, 3, 4, 4, 4], 100);
+        let text = "café,true,1.5,7,1969-12-31T23:59:59Z\n,,,,\nab,false,9007199254740993,9007199254740993,2024-03-01T12:00:00Z\n";
+        converter.push_chunk(text.as_bytes());
+        let mut batch = converter.finish(true);
+
+        assert_eq!(batch.take_arrow_text_offsets(0), [0, 5, 5, 7]);
+        assert_eq!(batch.take_arrow_text_bytes(0), "caféab".as_bytes());
+        assert_eq!(batch.take_arrow_booleans(1), [0b001]);
+        assert_eq!(batch.take_arrow_numbers(2), [1.5, 0.0, 9_007_199_254_740_992.0]);
+        assert_eq!(batch.take_arrow_whole_numbers(3), [7, 0, 9_007_199_254_740_993]);
+        assert_eq!(batch.take_arrow_days(4, false), [-1, 0, 19_783]);
+        assert_eq!(batch.take_arrow_days(5, true), [86_399_000, 0, 43_200_000]);
+        assert_eq!(batch.take_arrow_timestamps(6), [-1000, 0, 1_709_294_400_000]);
+        for column_index in 0..kinds.len() {
+            assert_eq!(batch.count_arrow_nulls(column_index), 1);
+            assert_eq!(batch.take_arrow_validity(column_index), [0b101]);
+        }
     }
 
     #[test]

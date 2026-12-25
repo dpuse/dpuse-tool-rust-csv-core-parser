@@ -39,6 +39,7 @@ pub(super) struct ColumnProfile {
     repeated_type_keys: Vec<&'static str>, // The type keys of values seen twice, so the valid values are known not to be unique even after the counts are dropped.
     samples: Vec<(&'static str, Vec<String>)>, // By type key.
     shared_numeric_range: NumericRange,        // Of the numbers that read one way only.
+    spare_classification: Option<Rc<ValueClassification>>, // The storage of the classification last let go, for the next value's.
     size_ranges: Vec<(&'static str, ValueRange)>, // By type key, so only the sizes of values that fit the column's type are kept.
     text_format_size_ranges: Vec<(TextFormatId, ValueRange)>, // By text subtype, of the values written its way, because a column of emails, say, has no type key of its own.
     value_indexes: FxHashMap<Box<str>, usize>, // Where each kept value is in 'counted_values', by the value, or by its hash when it is long.
@@ -200,6 +201,7 @@ impl ColumnProfile {
             repeated_type_keys: Vec::new(),
             samples: Vec::new(),
             shared_numeric_range: NumericRange::default(),
+            spare_classification: None,
             size_ranges: Vec::new(),
             text_format_size_ranges: Vec::new(),
             value_indexes: FxHashMap::default(),
@@ -240,6 +242,18 @@ impl ColumnProfile {
             self.looked_up_value_count = 0;
         }
         counted_value_id
+    }
+
+    /// A classification as a column holds one, which several of its parts can share. Most values are let go as soon as
+    /// the next is read, so the storage of the one let go is used again, which saves setting some aside for every value.
+    pub(super) fn share_classification(&mut self, classification: ValueClassification) -> Rc<ValueClassification> {
+        if let Some(mut spare_classification) = self.spare_classification.take()
+            && let Some(spare) = Rc::get_mut(&mut spare_classification)
+        {
+            *spare = classification;
+            return spare_classification;
+        }
+        Rc::new(classification)
     }
 
     /// How a found value was classified, so that it is not classified again.
@@ -448,7 +462,10 @@ impl ColumnProfile {
     fn keep_prior_value(&mut self, trimmed_value: &str, classification: &Rc<ValueClassification>) {
         self.prior_value.clear();
         self.prior_value.push_str(trimmed_value);
-        self.prior_counted_value = Some(CountedValue { classification: Rc::clone(classification), count: 1, reading_values: None, type_key: classification.type_key.as_str() });
+        let counted_value = CountedValue { classification: Rc::clone(classification), count: 1, reading_values: None, type_key: classification.type_key.as_str() };
+        if let Some(prior_counted_value) = self.prior_counted_value.replace(counted_value) {
+            self.spare_classification = Some(prior_counted_value.classification);
+        }
     }
 
     // Only a value that is to be kept and was not found by 'find_counted_value' comes here. A long value can still have
