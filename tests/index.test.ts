@@ -389,6 +389,23 @@ describe('Tool', () => {
             await expect(parseStream(stream, { abortSignal: abortController.signal })).rejects.toThrow('Stopped.');
         });
 
+        it('leaves no error unhandled when the read is stopped and the stream fails to cancel', async () => {
+            const abortController = new AbortController();
+            const stream = new ReadableStream<Uint8Array>({
+                start(controller): void {
+                    controller.enqueue(new TextEncoder().encode('a\n'));
+                },
+                cancel(): void {
+                    throw new Error('Cancel failed.');
+                }
+            });
+            setTimeout(() => {
+                abortController.abort(new Error('Stopped.'));
+            }, 0);
+
+            await expect(parseStream(stream, { abortSignal: abortController.signal })).rejects.toThrow('Stopped.');
+        });
+
         it('reads with a value delimiter the user typed', async () => {
             const { chunks } = await parseStream(createStream('a#b\n1#2\n'), { valueDelimiterId: constructOtherValueDelimiterId('#') });
 
@@ -602,6 +619,23 @@ describe('Tool', () => {
             const stream = new ReadableStream<Uint8Array>({
                 start(controller): void {
                     controller.enqueue(new TextEncoder().encode('a\n'));
+                }
+            });
+            setTimeout(() => {
+                abortController.abort(new Error('Stopped.'));
+            }, 0);
+
+            await expect(auditStream(stream, { abortSignal: abortController.signal })).rejects.toThrow('Stopped.');
+        });
+
+        it('leaves no error unhandled when the read is stopped and the stream fails to cancel', async () => {
+            const abortController = new AbortController();
+            const stream = new ReadableStream<Uint8Array>({
+                start(controller): void {
+                    controller.enqueue(new TextEncoder().encode('a\n'));
+                },
+                cancel(): void {
+                    throw new Error('Cancel failed.');
                 }
             });
             setTimeout(() => {

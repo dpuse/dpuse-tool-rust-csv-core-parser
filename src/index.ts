@@ -1,6 +1,6 @@
 // ── DPUse Framework
 import type { AuditStreamOptions, ColumnReadingConfig, ConvertedColumn, ConvertedRecordsChunk } from '@dpuse/dpuse-shared';
-import { ConnectorError, constructTextDecoder, getValueDelimiterCharacter, ignoreErrors, parseDelimitedPreview } from '@dpuse/dpuse-shared'; // TODO: This should be  Module or Tool error?
+import { ConnectorError, constructTextDecoder, getValueDelimiterCharacter, parseDelimitedPreview } from '@dpuse/dpuse-shared'; // TODO: This should be  Module or Tool error?
 import type { ConvertStreamOptions, ParseStreamOptions, ParseStreamSummary, SampleIssue, StoreValue, StreamAudit } from '@dpuse/dpuse-shared';
 import type { ParsedRecord, ParsedRecordsChunk, ParsePreviewOptions, ParsePreviewResult, ParserInterface } from '@dpuse/dpuse-shared';
 import type { StreamAuditResult, ToolConfig, ValueDelimiterId } from '@dpuse/dpuse-shared';
@@ -104,7 +104,7 @@ export class Tool implements ParserInterface {
         const reader = stream.getReader();
         // The stream may not be tied to the signal, so an abort cancels the read rather than waiting for the next chunk.
         const cancelRead = (): void => {
-            ignoreErrors(() => void reader.cancel(options.abortSignal.reason));
+            void reader.cancel(options.abortSignal.reason).catch(ignoreCancelFailure);
         };
         options.abortSignal.addEventListener('abort', cancelRead, { once: true });
 
@@ -367,12 +367,18 @@ export function listConvertedValues(column: ConvertedColumn, recordCount: number
     }
 }
 
+// A stream that has already failed fails again when it is cancelled, and a stream can fail to cancel. Either way the
+// read's own failure is the one reported, so this one is dropped, rather than left as an error nothing handles.
+function ignoreCancelFailure(): void {
+    // Nothing to do.
+}
+
 // The stream's bytes in slices the Rust reader can take, as UTF-8. The stream may not be tied to the signal, so an abort
 // cancels the read rather than waiting for the next piece, and the read then rejects with the signal's reason.
 async function* readSlices(stream: ReadableStream<Uint8Array>, transcoder: Utf8Transcoder | undefined, abortSignal: AbortSignal): AsyncGenerator<Uint8Array, void, undefined> {
     const reader = stream.getReader();
     const cancelRead = (): void => {
-        ignoreErrors(() => void reader.cancel(abortSignal.reason));
+        void reader.cancel(abortSignal.reason).catch(ignoreCancelFailure);
     };
     abortSignal.addEventListener('abort', cancelRead, { once: true });
     try {
