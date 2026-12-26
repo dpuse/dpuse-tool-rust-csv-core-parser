@@ -45,6 +45,7 @@ pub struct RecordReader {
     is_at_field_start: bool,
     is_field_quoted: bool,
     is_reader_stale: bool, // Values were read without `csv-core`, so it must start afresh before it reads the next.
+    is_reader_fresh: bool, // `csv-core` has read nothing since it started, or started afresh.
     previous_byte: u8, // The last byte the fields were read from, so a '\n' straight after a '\r' ends the same line.
     previous_line_byte: u8, // The last byte lines were counted in.
     record_value_count: u32,
@@ -89,6 +90,7 @@ impl RecordReader {
             is_at_field_start: true,
             is_field_quoted: false,
             is_reader_stale: false,
+            is_reader_fresh: true,
             previous_byte: 0,
             previous_line_byte: 0,
             record_value_count: 0,
@@ -253,7 +255,13 @@ impl RecordReader {
                 }
                 self.reader.reset();
                 self.is_reader_stale = false;
+                self.is_reader_fresh = true;
             }
+            // `csv-core` leaves out a byte order mark at the start of the first text it reads, and of the first it
+            // reads after starting afresh. The mark at the start of the item is already gone, so one here is part of
+            // a value. Its first byte is handed over alone, and `csv-core` then takes the mark as text.
+            let rest = if self.is_reader_fresh && rest.starts_with(&BYTE_ORDER_MARK) { &rest[..1] } else { rest };
+            self.is_reader_fresh = false;
             let (result, read_count, written_count) = self.reader.read_field(rest, &mut self.field_output);
             if read_count > 0 {
                 self.previous_byte = rest[read_count - 1];
@@ -278,7 +286,12 @@ impl RecordReader {
             }
             self.field_bytes.extend_from_slice(&self.field_output[..written_count]);
             match result {
-                ReadFieldResult::InputEmpty => break,
+                // Every byte handed over was read, which is not all of the input when a byte was handed over alone.
+                ReadFieldResult::InputEmpty => {
+                    if offset >= input.len() {
+                        break;
+                    }
+                }
                 ReadFieldResult::OutputFull => {
                     let length = self.field_output.len();
                     self.field_output.resize(length * 2, 0);

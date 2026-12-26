@@ -773,8 +773,9 @@ describe.each<ReaderId>(['csvCore', 'simdCsv'])('Tool reading with %s', (readerI
     });
 });
 
-// 'simdCsv' takes only the lines it reads as 'csvCore' would and leaves the rest to it, so the two must agree wherever
-// the text is split into chunks: inside a quote, a line ending, a character, or a record only 'csvCore' can read.
+// 'simdCsv' takes only the lines it reads as 'csvCore' would and leaves the rest to it, so the two must agree, and each
+// must read the text the same wherever it is split into chunks: inside a quote, a line ending, a character, or a record
+// only 'csvCore' can read.
 describe('Tool readers', () => {
     const parseStreamOptions = { abortSignal: new AbortController().signal, chunkSize: undefined, dataFormatId: 'dtv', encodingId: 'utf-8', valueDelimiterId: ',' } as const;
     const encoder = new TextEncoder();
@@ -812,6 +813,7 @@ describe('Tool readers', () => {
         ['a quote never closed', encoder.encode('a,b\n1,2\n"x,3\n4,5\n6,7\n')],
         ['characters of several bytes', encoder.encode('é,日本\n😀,"ñ,ü"\nα,"β\nγ"\n')],
         ['a byte order mark', Uint8Array.of(0xef, 0xbb, 0xbf, ...encoder.encode('a,b\n1,2\n'))],
+        ['a byte order mark inside the text', Uint8Array.of(...encoder.encode('a,b\n'), 0xef, 0xbb, 0xbf, ...encoder.encode('1,2\n3,'), 0xef, 0xbb, 0xbf, ...encoder.encode('4\n'))],
         ['bytes that are not text', Uint8Array.of(...encoder.encode('a,b\n1,'), 0xff, 0xfe, ...encoder.encode('\n"x'), 0xc3, ...encoder.encode('",2\n3,4\n'))]
     ])('give the same records and summary for %s, wherever the text is split', async (_, bytes) => {
         const expected = await parseStream('csvCore', [bytes]);
@@ -819,7 +821,9 @@ describe('Tool readers', () => {
         for (let firstEnd = 0; firstEnd <= bytes.length; firstEnd++) {
             for (let secondEnd = firstEnd; secondEnd <= bytes.length; secondEnd++) {
                 const chunks = [bytes.subarray(0, firstEnd), bytes.subarray(firstEnd, secondEnd), bytes.subarray(secondEnd)];
-                expect(await parseStream('simdCsv', chunks), `split at ${String(firstEnd)} and ${String(secondEnd)}`).toEqual(expected);
+                const split = `split at ${String(firstEnd)} and ${String(secondEnd)}`;
+                expect(await parseStream('csvCore', chunks), `csvCore ${split}`).toEqual(expected);
+                expect(await parseStream('simdCsv', chunks), `simdCsv ${split}`).toEqual(expected);
             }
         }
     });
