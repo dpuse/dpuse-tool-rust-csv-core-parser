@@ -16,11 +16,6 @@ js-sys = "0.3"
 wasm-streams = "0.4"
 futures = "0.3"
 csv-core = "0.1"
-rustc-hash = "2.1" # A faster hash than the standard one, for the maps looked up once for every value of a file.
-serde = { version = "1.0", features = ["derive"] }
+dpuse-csv-parser-shared = { path = "../dpuse_csv_parser_shared" } # The audit, the conversion and the batches, which every parser shares.
 serde-wasm-bindgen = "0.6"
 console_error_panic_hook = "0.1"
-
-# Reads the inference cases shared with dpuse-engine, for the tests only.
-[dev-dependencies]
-serde_json = "1.0"

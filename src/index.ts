@@ -184,10 +184,10 @@ export class Tool implements ParserInterface {
      * reads no further until the next is asked for. Returns the audit for the caller to complete.
      */
     async *auditStream(stream: ReadableStream<Uint8Array>, options: AuditStreamOptions): AsyncGenerator<{ recordCount: number }, StreamAudit, undefined> {
-        const { RecordAuditor } = await loadRustBindings();
+        const { createRecordAuditor } = await loadRustBindings();
         const transcoder = await constructUtf8Transcoder(options.encodingId, this.toolConfigs);
         options.abortSignal.throwIfAborted();
-        const recordAuditor = new RecordAuditor(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders !== false);
+        const recordAuditor = createRecordAuditor(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders !== false);
         let isHandedOver = false;
         try {
             for await (const slice of readSlices(stream, transcoder, options.abortSignal)) yield { recordCount: recordAuditor.pushChunk(slice) };
@@ -228,14 +228,14 @@ export class Tool implements ParserInterface {
      * holds no record, so a caller can check the header of an item that has nothing under it.
      */
     async *convertStream(stream: ReadableStream<Uint8Array>, options: ConvertStreamOptions): AsyncGenerator<ConvertedRecordsChunk, ParseStreamSummary, undefined> {
-        const { RecordConverter } = await loadRustBindings();
+        const { createRecordConverter } = await loadRustBindings();
         const transcoder = await constructUtf8Transcoder(options.encodingId, this.toolConfigs);
         options.abortSignal.throwIfAborted();
         const { columnConfigs } = options;
         const recordsPerChunk = Math.max(1, Math.floor(options.chunkSize ?? DEFAULT_CHUNK_SIZE));
         const kinds = Uint16Array.from(columnConfigs, buildColumnKind);
         const sourceIndexes = Uint32Array.from(columnConfigs, (columnConfig, columnIndex) => columnConfig.derivedFromColumnIndex ?? columnIndex);
-        const recordConverter = new RecordConverter(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders, kinds, sourceIndexes, recordsPerChunk);
+        const recordConverter = createRecordConverter(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders, kinds, sourceIndexes, recordsPerChunk);
         let isHeaderPending = options.hasHeaders;
         const takeChunk = (batch: RustModule.ConvertedBatch): ConvertedRecordsChunk => {
             const chunk = unpackConvertedBatch(batch, columnConfigs, options.requiresArrowColumns === true);

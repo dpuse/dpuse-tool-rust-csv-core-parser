@@ -1,5 +1,5 @@
 [workspace]
-members = ["dpuse_tool_rust_csv_core_parser"]
+members = ["dpuse_csv_parser_shared", "dpuse_tool_rust_csv_core_parser"]
 resolver = "2"
 
 # Optimises the whole crate and its dependencies as one, which is slower to build but lets the compiler inline across

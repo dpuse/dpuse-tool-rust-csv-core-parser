@@ -13,18 +13,18 @@ use crate::inference::column_tally::{ColumnLocale, ColumnSummary, ColumnTally, D
 use crate::inference::conversion::{ColumnConversion, StoreValue, convert_value, derive_unit};
 use crate::inference::text_formats::TextFormatId;
 use crate::inference::{DataTypeId, DateOrderId, DecimalSeparatorId, trim};
-use crate::{RecordBatch, RecordReader};
+use crate::{RecordBatch, RecordSource, serialize_issues};
 
 // ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 // ── Audit
 
-/// Reads delimited text a chunk at a time, as `RecordReader` does, and counts each value into its column's audit
+/// Reads delimited text a chunk at a time, through a parser's reader, and counts each value into its column's audit
 /// rather than handing it over. The first record can be held back, because whether it is a header is decided once
 /// every record after it has been counted, by the caller, which also words the columns' labels from it.
 #[wasm_bindgen]
 pub struct RecordAuditor {
-    reader: RecordReader,
+    reader: Box<dyn RecordSource>,
     tallies: Vec<ColumnTally>,
     holds_leading_record: bool,
     is_leading_record: bool,
@@ -183,11 +183,11 @@ struct Pairs<'a>(&'a [(String, &'static str)]);
 
 // ── Conversion
 
-/// Reads delimited text a chunk at a time, as `RecordReader` does, and reads each value as its column's type, so a
+/// Reads delimited text a chunk at a time, through a parser's reader, and reads each value as its column's type, so a
 /// load is handed numbers, dates and booleans a column at a time rather than text a value at a time.
 #[wasm_bindgen]
 pub struct RecordConverter {
-    reader: RecordReader,
+    reader: Box<dyn RecordSource>,
     columns: Vec<ConverterColumn>,
     skips_leading_record: bool,
     is_leading_record: bool,
@@ -250,14 +250,38 @@ const STATE_OTHER: u8 = 2; // For a boolean, false. For a number, one held in 'b
 
 // ── Actions ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-#[wasm_bindgen]
+// A parser constructs an auditor or a converter around its own reader, and exports a function that does so, because
+// JavaScript cannot hand a reader over.
 impl RecordAuditor {
     /// 'holds_leading_record' keeps the first record out of the counts until `complete` is told whether it is data.
-    #[wasm_bindgen(constructor)]
-    pub fn new(delimiter: u8, holds_leading_record: bool) -> RecordAuditor {
-        RecordAuditor { reader: RecordReader::new(delimiter), tallies: Vec::new(), holds_leading_record, is_leading_record: true, leading_record: None, data_record_count: 0 }
+    pub fn new(reader: Box<dyn RecordSource>, holds_leading_record: bool) -> RecordAuditor {
+        RecordAuditor { reader, tallies: Vec::new(), holds_leading_record, is_leading_record: true, leading_record: None, data_record_count: 0 }
     }
+}
 
+impl RecordConverter {
+    /// 'kinds' says how each column is read and 'source_indexes' which value of a record it reads, so a column of units
+    /// can read the numbers of another. 'skips_leading_record' leaves out a header. Records are gathered until there are
+    /// 'records_per_batch' of them, because a store pays for every batch it is handed, and one call often reads few.
+    pub fn new(reader: Box<dyn RecordSource>, skips_leading_record: bool, kinds: &[u16], source_indexes: &[u32], records_per_batch: u32) -> RecordConverter {
+        let columns: Vec<ConverterColumn> =
+            kinds.iter().zip(source_indexes).map(|(kind, source_index)| construct_converter_column(*kind, *source_index as usize)).collect();
+        let pending_columns = columns.iter().map(|_| ConvertedColumn::default()).collect();
+        RecordConverter {
+            reader,
+            columns,
+            skips_leading_record,
+            is_leading_record: true,
+            leading_record: None,
+            pending_columns,
+            pending_record_count: 0,
+            records_per_batch,
+        }
+    }
+}
+
+#[wasm_bindgen]
+impl RecordAuditor {
     /// Reads a chunk and gives how many records it completed.
     #[wasm_bindgen(js_name = pushChunk)]
     pub fn push_chunk(&mut self, chunk: &[u8]) -> u32 {
@@ -265,7 +289,7 @@ impl RecordAuditor {
         self.audit_batch(&batch)
     }
 
-    /// Ends the read, as `RecordReader::finish` does, and gives how many records that completed.
+    /// Ends the read, as `RecordSource::finish` does, and gives how many records that completed.
     pub fn finish(&mut self, is_complete: bool) -> u32 {
         let batch = self.reader.finish(is_complete);
         self.audit_batch(&batch)
@@ -273,42 +297,42 @@ impl RecordAuditor {
 
     #[wasm_bindgen(getter, js_name = byteCount)]
     pub fn byte_count(&self) -> f64 {
-        self.reader.byte_count()
+        self.reader.counts().byte_count
     }
 
     #[wasm_bindgen(getter, js_name = emptyLineCount)]
     pub fn empty_line_count(&self) -> u32 {
-        self.reader.empty_line_count()
+        self.reader.counts().empty_line_count
     }
 
     #[wasm_bindgen(getter, js_name = issueCount)]
     pub fn issue_count(&self) -> u32 {
-        self.reader.issue_count()
+        self.reader.counts().issue_count
     }
 
     #[wasm_bindgen(getter, js_name = lineCount)]
     pub fn line_count(&self) -> u32 {
-        self.reader.line_count()
+        self.reader.counts().line_count
     }
 
     #[wasm_bindgen(getter, js_name = nonUniformRecordCount)]
     pub fn non_uniform_record_count(&self) -> u32 {
-        self.reader.non_uniform_record_count()
+        self.reader.counts().non_uniform_record_count
     }
 
     #[wasm_bindgen(getter, js_name = recordCount)]
     pub fn record_count(&self) -> u32 {
-        self.reader.record_count()
+        self.reader.counts().record_count
     }
 
     #[wasm_bindgen(getter, js_name = replacementCharacterCount)]
     pub fn replacement_character_count(&self) -> u32 {
-        self.reader.replacement_character_count()
+        self.reader.counts().replacement_character_count
     }
 
     #[wasm_bindgen(js_name = takeIssues)]
     pub fn take_issues(&mut self) -> Result<JsValue, JsValue> {
-        self.reader.take_issues()
+        serialize_issues(self.reader.take_issues())
     }
 
     /// The first record, when it was held back, with null for a value that has nothing written.
@@ -350,26 +374,6 @@ impl RecordAuditor {
 
 #[wasm_bindgen]
 impl RecordConverter {
-    /// 'kinds' says how each column is read and 'source_indexes' which value of a record it reads, so a column of units
-    /// can read the numbers of another. 'skips_leading_record' leaves out a header. Records are gathered until there are
-    /// 'records_per_batch' of them, because a store pays for every batch it is handed, and one call often reads few.
-    #[wasm_bindgen(constructor)]
-    pub fn new(delimiter: u8, skips_leading_record: bool, kinds: &[u16], source_indexes: &[u32], records_per_batch: u32) -> RecordConverter {
-        let columns: Vec<ConverterColumn> =
-            kinds.iter().zip(source_indexes).map(|(kind, source_index)| construct_converter_column(*kind, *source_index as usize)).collect();
-        let pending_columns = columns.iter().map(|_| ConvertedColumn::default()).collect();
-        RecordConverter {
-            reader: RecordReader::new(delimiter),
-            columns,
-            skips_leading_record,
-            is_leading_record: true,
-            leading_record: None,
-            pending_columns,
-            pending_record_count: 0,
-            records_per_batch,
-        }
-    }
-
     /// The header left out, once it has been read, with null for a value that has nothing written.
     #[wasm_bindgen(js_name = leadingRecord)]
     pub fn leading_record(&self) -> Result<JsValue, JsValue> {
@@ -395,42 +399,42 @@ impl RecordConverter {
 
     #[wasm_bindgen(getter, js_name = byteCount)]
     pub fn byte_count(&self) -> f64 {
-        self.reader.byte_count()
+        self.reader.counts().byte_count
     }
 
     #[wasm_bindgen(getter, js_name = emptyLineCount)]
     pub fn empty_line_count(&self) -> u32 {
-        self.reader.empty_line_count()
+        self.reader.counts().empty_line_count
     }
 
     #[wasm_bindgen(getter, js_name = issueCount)]
     pub fn issue_count(&self) -> u32 {
-        self.reader.issue_count()
+        self.reader.counts().issue_count
     }
 
     #[wasm_bindgen(getter, js_name = lineCount)]
     pub fn line_count(&self) -> u32 {
-        self.reader.line_count()
+        self.reader.counts().line_count
     }
 
     #[wasm_bindgen(getter, js_name = nonUniformRecordCount)]
     pub fn non_uniform_record_count(&self) -> u32 {
-        self.reader.non_uniform_record_count()
+        self.reader.counts().non_uniform_record_count
     }
 
     #[wasm_bindgen(getter, js_name = recordCount)]
     pub fn record_count(&self) -> u32 {
-        self.reader.record_count()
+        self.reader.counts().record_count
     }
 
     #[wasm_bindgen(getter, js_name = replacementCharacterCount)]
     pub fn replacement_character_count(&self) -> u32 {
-        self.reader.replacement_character_count()
+        self.reader.counts().replacement_character_count
     }
 
     #[wasm_bindgen(js_name = takeIssues)]
     pub fn take_issues(&mut self) -> Result<JsValue, JsValue> {
-        self.reader.take_issues()
+        serialize_issues(self.reader.take_issues())
     }
 }
 
@@ -892,13 +896,80 @@ impl ConvertedColumn {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RecordCounts;
     use crate::inference::tests::{read_fixture, read_locale};
 
     const LOCALE: ColumnLocale = ColumnLocale { date_order_id: DateOrderId::DayFirst, decimal_separator_id: DecimalSeparatorId::Point };
 
+    // A reader for these tests alone, so they depend on no one parser's reader. It splits the text on the delimiter and
+    // on '\n', and reads '""' as an empty quoted value, which is all the tests write.
+    struct TestSource {
+        delimiter: u8,
+        pending_bytes: Vec<u8>, // The start of a line whose end has yet to arrive.
+    }
+
+    impl TestSource {
+        fn read_lines(&mut self, is_final: bool) -> RecordBatch {
+            let mut batch = RecordBatch { text: String::new(), value_ends: Vec::new(), value_quoted: Vec::new(), record_value_counts: Vec::new() };
+            let mut text_length = 0;
+            let delimiter = self.delimiter;
+            let bytes = core::mem::take(&mut self.pending_bytes);
+            let mut rest: &[u8] = &bytes;
+            loop {
+                let line = match rest.iter().position(|&byte| byte == b'\n') {
+                    Some(line_length) => {
+                        let line = &rest[..line_length];
+                        rest = &rest[line_length + 1..];
+                        line
+                    }
+                    None if is_final && !rest.is_empty() => core::mem::take(&mut rest),
+                    None => break,
+                };
+                let mut value_count = 0;
+                for value_bytes in line.split(|&byte| byte == delimiter) {
+                    let value = std::str::from_utf8(value_bytes).unwrap();
+                    let is_quoted = value == "\"\"";
+                    if !is_quoted {
+                        batch.text.push_str(value);
+                        text_length += value.encode_utf16().count() as u32;
+                    }
+                    batch.value_ends.push(text_length);
+                    batch.value_quoted.push(u8::from(is_quoted));
+                    value_count += 1;
+                }
+                batch.record_value_counts.push(value_count);
+            }
+            self.pending_bytes = rest.to_vec();
+            batch
+        }
+    }
+
+    impl RecordSource for TestSource {
+        fn push_chunk(&mut self, chunk: &[u8]) -> RecordBatch {
+            self.pending_bytes.extend_from_slice(chunk);
+            self.read_lines(false)
+        }
+
+        fn finish(&mut self, _is_complete: bool) -> RecordBatch {
+            self.read_lines(true)
+        }
+
+        fn counts(&self) -> RecordCounts {
+            RecordCounts::default()
+        }
+
+        fn take_issues(&mut self) -> Vec<crate::RecordIssue> {
+            Vec::new()
+        }
+    }
+
+    fn construct_source(delimiter: u8) -> Box<dyn RecordSource> {
+        Box::new(TestSource { delimiter, pending_bytes: Vec::new() })
+    }
+
     #[test]
     fn audits_records_a_column_at_a_time_and_holds_the_first_back() {
-        let mut auditor = RecordAuditor::new(b',', true);
+        let mut auditor = RecordAuditor::new(construct_source(b','), true);
         assert_eq!(auditor.push_chunk("Name,Amount,Café\nAda,1.5,é\nGrace,,\"\"\nLin".as_bytes()), 3);
         assert_eq!(auditor.push_chunk(b"us,$20,x,extra\n"), 1);
         assert_eq!(auditor.finish(true), 0);
@@ -916,19 +987,19 @@ mod tests {
 
     #[test]
     fn counts_the_record_held_back_when_it_is_data_and_keeps_the_columns_of_a_wider_header() {
-        let mut auditor = RecordAuditor::new(b';', true);
+        let mut auditor = RecordAuditor::new(construct_source(b';'), true);
         auditor.push_chunk(b"1;2\n3;4\n");
         auditor.finish(true);
         let (data_record_count, summaries) = auditor.complete_columns(true, LOCALE, &[], &[]);
         assert_eq!((data_record_count, summaries[0].valid_value_count), (2, 2));
 
-        let mut auditor = RecordAuditor::new(b',', true);
+        let mut auditor = RecordAuditor::new(construct_source(b','), true);
         auditor.push_chunk(b"a,b,c\n1\n");
         auditor.finish(true);
         let (_, summaries) = auditor.complete_columns(false, LOCALE, &[], &[]);
         assert_eq!(summaries.iter().map(|summary| summary.data_type_id).collect::<Vec<_>>(), vec![DataTypeId::Numeric, DataTypeId::Unknown, DataTypeId::Unknown]);
 
-        let mut auditor = RecordAuditor::new(b',', false);
+        let mut auditor = RecordAuditor::new(construct_source(b','), false);
         auditor.push_chunk(b"1\n2\n");
         auditor.finish(true);
         assert_eq!(auditor.leading_record, None);
@@ -938,7 +1009,7 @@ mod tests {
     #[test]
     fn converts_each_column_as_its_kind_says() {
         let kinds = [KIND_TEXT, KIND_NUMERIC | KIND_DECIMAL_COMMA_FLAG, KIND_UNIT, KIND_BOOLEAN, KIND_TEMPORAL | KIND_DAY_FIRST_FLAG, KIND_NUMERIC | KIND_WHOLE_NUMBER_FLAG, 0];
-        let mut converter = RecordConverter::new(b';', true, &kinds, &[0, 1, 1, 2, 3, 4, 0], 1);
+        let mut converter = RecordConverter::new(construct_source(b';'), true, &kinds, &[0, 1, 1, 2, 3, 4, 0], 1);
         let mut batch = converter.push_chunk("name;amount;ok;when;id\n é ;€1,5;yes;03/04/2024;9007199254740993\nNULL;x;no;;1.5\n\"\";50%;;20260101;7\nshort\n".as_bytes());
         assert_eq!(batch.record_count(), 4);
         assert_eq!(converter.leading_record, Some(["name", "amount", "ok", "when", "id"].map(|value| Some(value.to_string())).to_vec()));
@@ -1015,7 +1086,7 @@ mod tests {
 
     #[test]
     fn takes_the_type_a_source_states_and_counts_the_values_that_do_not_fit_it() {
-        let mut auditor = RecordAuditor::new(b',', false);
+        let mut auditor = RecordAuditor::new(construct_source(b','), false);
         auditor.push_chunk(b"1,2024-01-05,7,a@b.co\nx,2024-02-06,8,no\n3,,9,c@d.org\n");
         auditor.finish(true);
         let declared_types = [
@@ -1036,7 +1107,7 @@ mod tests {
     #[test]
     fn hands_over_each_column_as_arrow_keeps_it() {
         let kinds = [KIND_TEXT, KIND_BOOLEAN, KIND_NUMERIC, KIND_NUMERIC | KIND_WHOLE_NUMBER_FLAG, KIND_TEMPORAL, KIND_TEMPORAL, KIND_TEMPORAL];
-        let mut converter = RecordConverter::new(b',', false, &kinds, &[0, 1, 2, 3, 4, 4, 4], 100);
+        let mut converter = RecordConverter::new(construct_source(b','), false, &kinds, &[0, 1, 2, 3, 4, 4, 4], 100);
         let text = "café,true,1.5,7,1969-12-31T23:59:59Z\n,,,,\nab,false,9007199254740993,9007199254740993,2024-03-01T12:00:00Z\n";
         converter.push_chunk(text.as_bytes());
         let mut batch = converter.finish(true);
@@ -1057,7 +1128,7 @@ mod tests {
 
     #[test]
     fn gathers_records_until_a_batch_is_full_and_hands_over_the_rest_at_the_end() {
-        let mut converter = RecordConverter::new(b',', true, &[KIND_NUMERIC], &[0], 3);
+        let mut converter = RecordConverter::new(construct_source(b','), true, &[KIND_NUMERIC], &[0], 3);
         assert_eq!(converter.push_chunk(b"n\n1\nx\n").record_count(), 0);
         let mut batch = converter.push_chunk(b"3\n4\n5");
         assert_eq!((batch.record_count(), batch.invalid_value_counts()), (4, vec![1]));

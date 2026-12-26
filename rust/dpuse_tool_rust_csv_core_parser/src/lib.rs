@@ -4,15 +4,13 @@
 //! bytes from a `ReadableStream` into WebAssembly and receive parsed rows.
 
 use csv_core::{ReadFieldResult, ReadRecordResult, Reader, ReaderBuilder};
+use dpuse_csv_parser_shared::{RecordAuditor, RecordBatch, RecordConverter, RecordCounts, RecordIssue, RecordSource, serialize_issues};
 use futures::StreamExt;
 use js_sys::{Function, Uint8Array};
 use serde_wasm_bindgen::to_value;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 use wasm_streams::ReadableStream as WasmReadableStream;
-
-pub mod inference;
-mod records;
 
 #[wasm_bindgen]
 pub fn init() {
@@ -175,54 +173,6 @@ impl CsvSession {
 
         Ok(output)
     }
-}
-
-/// The records completed by one call of `RecordReader`, packed so that crossing into JavaScript costs a few copies
-/// rather than one per value. The values are joined into `text`, and each ends at its entry in `value_ends`, counted
-/// in UTF-16 code units so JavaScript can slice them out directly.
-#[wasm_bindgen]
-pub struct RecordBatch {
-    text: String,
-    value_ends: Vec<u32>,
-    value_quoted: Vec<u8>, // 1 where the value was quoted in the text.
-    record_value_counts: Vec<u32>,
-}
-
-/// Each part is moved out rather than read through a getter, because a getter must leave the field in place and so
-/// clones it before JavaScript copies it. Each part can therefore be taken only once.
-#[wasm_bindgen]
-impl RecordBatch {
-    #[wasm_bindgen(js_name = takeText)]
-    pub fn take_text(&mut self) -> String {
-        core::mem::take(&mut self.text)
-    }
-
-    #[wasm_bindgen(js_name = takeValueEnds)]
-    pub fn take_value_ends(&mut self) -> Vec<u32> {
-        core::mem::take(&mut self.value_ends)
-    }
-
-    #[wasm_bindgen(js_name = takeValueQuoted)]
-    pub fn take_value_quoted(&mut self) -> Vec<u8> {
-        core::mem::take(&mut self.value_quoted)
-    }
-
-    #[wasm_bindgen(js_name = takeRecordValueCounts)]
-    pub fn take_record_value_counts(&mut self) -> Vec<u32> {
-        core::mem::take(&mut self.record_value_counts)
-    }
-}
-
-/// A record the reader could not read, so it was left out. `id` is the code csv-parse gives the same problem, so the
-/// app words it the same way whichever parser found it.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RecordIssue {
-    id: &'static str,
-    line_number: u32, // The record's first line, counting from 1.
-    end_line_number: Option<u32>, // The line the problem is on, when it is past the record's first.
-    field_number: u32, // The value's position in its record, counting from 1.
-    value: Option<String>, // The value or character at fault, shortened when long.
 }
 
 /// Where the reader is in the quotes of the value being read. `csv-core` reads any text without complaint, so the
@@ -400,7 +350,7 @@ impl RecordReader {
     /// The issues kept, moved out, so they can be taken only once.
     #[wasm_bindgen(js_name = takeIssues)]
     pub fn take_issues(&mut self) -> Result<JsValue, JsValue> {
-        to_value(&core::mem::take(&mut self.issues)).map_err(|error| JsValue::from_str(&error.to_string()))
+        serialize_issues(core::mem::take(&mut self.issues))
     }
 }
 
@@ -753,6 +703,48 @@ impl RecordReader {
             },
         )
     }
+}
+
+// The auditor and the converter read through this, so they are the same code in every parser.
+impl RecordSource for RecordReader {
+    fn push_chunk(&mut self, chunk: &[u8]) -> RecordBatch {
+        RecordReader::push_chunk(self, chunk)
+    }
+
+    fn finish(&mut self, is_complete: bool) -> RecordBatch {
+        RecordReader::finish(self, is_complete)
+    }
+
+    fn counts(&self) -> RecordCounts {
+        RecordCounts {
+            byte_count: self.byte_count,
+            empty_line_count: self.empty_line_count(),
+            issue_count: self.bad_record_count,
+            line_count: self.line_count,
+            non_uniform_record_count: self.non_uniform_record_count,
+            record_count: self.record_count,
+            replacement_character_count: self.replacement_character_count,
+        }
+    }
+
+    fn take_issues(&mut self) -> Vec<RecordIssue> {
+        core::mem::take(&mut self.issues)
+    }
+}
+
+/// An auditor that reads with this parser's reader. 'holds_leading_record' keeps the first record out of the counts
+/// until the auditor is told whether it is data.
+#[wasm_bindgen(js_name = createRecordAuditor)]
+pub fn create_record_auditor(delimiter: u8, holds_leading_record: bool) -> RecordAuditor {
+    RecordAuditor::new(Box::new(RecordReader::new(delimiter)), holds_leading_record)
+}
+
+/// A converter that reads with this parser's reader. 'kinds' says how each column is read and 'source_indexes' which
+/// value of a record it reads. 'skips_leading_record' leaves out a header, and records are gathered until there are
+/// 'records_per_batch' of them.
+#[wasm_bindgen(js_name = createRecordConverter)]
+pub fn create_record_converter(delimiter: u8, skips_leading_record: bool, kinds: &[u16], source_indexes: &[u32], records_per_batch: u32) -> RecordConverter {
+    RecordConverter::new(Box::new(RecordReader::new(delimiter)), skips_leading_record, kinds, source_indexes, records_per_batch)
 }
 
 /// Process a ReadableStream of CSV data with streaming support.
