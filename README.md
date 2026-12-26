@@ -29,10 +29,30 @@ A high-performance CSV parsing tool with a Rust/WebAssembly core for the Data Po
 ## Features
 
 - **High Performance**: Rust/WASM core using `csv-core` for efficient parsing
+- **Two Readers**: Reads with `csv-core` by default, or splits whole lines with `simd-csv`
 - **Parse, Audit and Convert**: Records as text, a column-by-column audit, or values read as each column's type
 - **Every Browser**: Reads the stream a chunk at a time, which Chromium, Firefox and Safari all support
 - **Single Load**: Dynamically loaded once and shared across all connectors
 - **Memory Efficient**: Streaming architecture processes large files without loading entire content into memory
+
+## Readers
+
+The Rust core has two readers, and both give the same records, counts and issues. The audit and the conversion are the same code whichever reader is used.
+
+| Reader    | How it reads                                                                                                   | Best for                           |
+| --------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| `csvCore` | Every value with [csv-core](https://github.com/BurntSushi/rust-csv), behind fast paths for the usual values.   | Short values, such as numbers.     |
+| `simdCsv` | Whole lines with [simd-csv](https://github.com/medialab/simd-csv), and `csv-core` for anything it can't trust. | Long values, such as running text. |
+
+`csvCore` is the default. Pass a reader id to the tool to choose the other:
+
+```ts
+const tool = new Tool(toolConfigs, 'simdCsv');
+```
+
+`simd-csv` skips blank lines, treats a lone `\r` as text and reads on past a quote in the middle of a value. The `simdCsv` reader therefore takes from it only whole lines whose values are plain or properly quoted. `csv-core` reads the rest: a record cut by the end of a chunk, a malformed quote, a lone `\r`, and bytes that aren't valid UTF-8.
+
+Measured in Chrome on a 198 MB file of short numbers, `simdCsv` parsed about 13% slower than `csvCore`. On a 144 MB file of long text it parsed about 26% faster. In WebAssembly, `simd-csv` searches for delimiters without SIMD instructions, which it only uses on x86-64 and ARM.
 
 <!-- USAGE_START -->
 
