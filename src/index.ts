@@ -210,7 +210,7 @@ export class Tool implements ParserInterface {
                 },
                 inferenceCounts: recordAuditor.inferenceCounts() as Record<string, number>[],
                 leadingRecord: recordAuditor.leadingRecord() as ParsedRecord | undefined,
-                summary: buildSummary(recordAuditor)
+                summary: { ...buildSummary(recordAuditor), auditDuration: recordAuditor.auditDuration }
             };
             isHandedOver = true;
             return streamAudit;
@@ -237,8 +237,11 @@ export class Tool implements ParserInterface {
         const sourceIndexes = Uint32Array.from(columnConfigs, (columnConfig, columnIndex) => columnConfig.derivedFromColumnIndex ?? columnIndex);
         const recordConverter = createRecordConverter(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders, kinds, sourceIndexes, recordsPerChunk);
         let isHeaderPending = options.hasHeaders;
+        let unpackDuration = 0; // Taking the values out of WebAssembly is part of converting them, so it is timed with it.
         const takeChunk = (batch: RustModule.ConvertedBatch): ConvertedRecordsChunk => {
+            const unpackStartedAt = performance.now();
             const chunk = unpackConvertedBatch(batch, columnConfigs, options.requiresArrowColumns === true);
+            unpackDuration += performance.now() - unpackStartedAt;
             const headerRecord = isHeaderPending ? (recordConverter.leadingRecord() as (string | undefined)[] | undefined) : undefined;
             if (headerRecord == null) return chunk;
             isHeaderPending = false;
@@ -252,7 +255,7 @@ export class Tool implements ParserInterface {
             }
             const finalChunk = takeChunk(recordConverter.finish(true));
             if (finalChunk.recordCount > 0 || finalChunk.headerRecord != null) yield finalChunk;
-            return buildSummary(recordConverter);
+            return { ...buildSummary(recordConverter), conversionDuration: recordConverter.conversionDuration + unpackDuration };
         } finally {
             recordConverter.free();
         }

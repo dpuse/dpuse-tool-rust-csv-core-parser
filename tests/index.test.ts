@@ -534,6 +534,7 @@ describe('Tool', () => {
             expect(streamAudit.leadingRecord).toEqual(['Name', 'Amount', 'When']);
             expect(streamAudit.inferenceCounts).toEqual([{ 'string.plain': 2 }, { 'numeric.decimal': 1, 'numeric.integer': 1, 'string.plain': 1 }, { 'temporal.date': 1 }]);
             expect(streamAudit.summary).toMatchObject({ byteCount: 53, issueCount: 0, issues: [], lineCount: 5, recordCount: 4 });
+            expect(streamAudit.summary.auditDuration).toBeGreaterThanOrEqual(0); // Timed apart from the read, so the caller can count it as auditing.
 
             const { columns, dataRecordCount } = streamAudit.complete({ ...completeOptions, labels: ['Name', 'Amount', 'When'] });
 
@@ -687,6 +688,7 @@ describe('Tool', () => {
             );
 
             expect(summary).toMatchObject({ issueCount: 0, recordCount: 5 });
+            expect(summary.conversionDuration).toBeGreaterThanOrEqual(0); // Timed apart from the read, so the caller can count it as converting.
             expect(chunks.map(({ recordCount }) => recordCount)).toEqual([1, 3]);
             expect(chunks.map(({ headerRecord }) => headerRecord)).toEqual([['name', 'amount', 'ok', 'when', 'id', 'none'], undefined]);
             // 'x' fits no number and no column of no type, and '1.5' is not whole. 'NULL' and '""' are no value.

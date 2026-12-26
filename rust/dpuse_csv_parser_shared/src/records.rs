@@ -30,6 +30,7 @@ pub struct RecordAuditor {
     is_leading_record: bool,
     leading_record: Option<Vec<Option<String>>>,
     data_record_count: u64,
+    audit_duration: f64, // In milliseconds, the part of every read spent counting values, so it can be told from reading them.
 }
 
 #[derive(Serialize)]
@@ -195,6 +196,7 @@ pub struct RecordConverter {
     pending_columns: Vec<ConvertedColumn>,       // The values read since the last batch that held any.
     pending_record_count: u32,
     records_per_batch: u32,
+    conversion_duration: f64, // In milliseconds, the part of every read spent reading values as their columns' types.
 }
 
 struct ConverterColumn {
@@ -255,7 +257,7 @@ const STATE_OTHER: u8 = 2; // For a boolean, false. For a number, one held in 'b
 impl RecordAuditor {
     /// 'holds_leading_record' keeps the first record out of the counts until `complete` is told whether it is data.
     pub fn new(reader: Box<dyn RecordSource>, holds_leading_record: bool) -> RecordAuditor {
-        RecordAuditor { reader, tallies: Vec::new(), holds_leading_record, is_leading_record: true, leading_record: None, data_record_count: 0 }
+        RecordAuditor { reader, tallies: Vec::new(), holds_leading_record, is_leading_record: true, leading_record: None, data_record_count: 0, audit_duration: 0.0 }
     }
 }
 
@@ -276,6 +278,7 @@ impl RecordConverter {
             pending_columns,
             pending_record_count: 0,
             records_per_batch,
+            conversion_duration: 0.0,
         }
     }
 }
@@ -286,13 +289,20 @@ impl RecordAuditor {
     #[wasm_bindgen(js_name = pushChunk)]
     pub fn push_chunk(&mut self, chunk: &[u8]) -> u32 {
         let batch = self.reader.push_chunk(chunk);
-        self.audit_batch(&batch)
+        self.time_audit_batch(&batch)
     }
 
     /// Ends the read, as `RecordSource::finish` does, and gives how many records that completed.
     pub fn finish(&mut self, is_complete: bool) -> u32 {
         let batch = self.reader.finish(is_complete);
-        self.audit_batch(&batch)
+        self.time_audit_batch(&batch)
+    }
+
+    /// In milliseconds, the part of the reads so far spent counting values into their columns. The clock is read
+    /// around each chunk's records, not each value, so timing costs nothing that shows.
+    #[wasm_bindgen(getter, js_name = auditDuration)]
+    pub fn audit_duration(&self) -> f64 {
+        self.audit_duration
     }
 
     #[wasm_bindgen(getter, js_name = byteCount)]
@@ -384,7 +394,7 @@ impl RecordConverter {
     #[wasm_bindgen(js_name = pushChunk)]
     pub fn push_chunk(&mut self, chunk: &[u8]) -> ConvertedBatch {
         let batch = self.reader.push_chunk(chunk);
-        self.convert_batch(&batch);
+        self.time_convert_batch(&batch);
         if self.pending_record_count < self.records_per_batch {
             return ConvertedBatch { columns: Vec::new(), record_count: 0 };
         }
@@ -393,8 +403,15 @@ impl RecordConverter {
 
     pub fn finish(&mut self, is_complete: bool) -> ConvertedBatch {
         let batch = self.reader.finish(is_complete);
-        self.convert_batch(&batch);
+        self.time_convert_batch(&batch);
         self.take_pending_batch()
+    }
+
+    /// In milliseconds, the part of the reads so far spent reading values as their columns' types. The clock is read
+    /// around each chunk's records, not each value, so timing costs nothing that shows.
+    #[wasm_bindgen(getter, js_name = conversionDuration)]
+    pub fn conversion_duration(&self) -> f64 {
+        self.conversion_duration
     }
 
     #[wasm_bindgen(getter, js_name = byteCount)]
@@ -556,6 +573,23 @@ impl ConvertedBatch {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+// ── Clock ─ In milliseconds. WebAssembly has no clock of its own, so it reads JavaScript's, which a worker has too. The
+// tests run outside WebAssembly, where that clock cannot be called, and read the system's.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn read_clock() -> f64;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_clock() -> f64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static STARTED_AT: OnceLock<Instant> = OnceLock::new();
+    STARTED_AT.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
 // ── Records
 
 // The values of a batch's records, in order. A value with nothing written, such as ',,', is None, and an empty quoted
@@ -594,6 +628,13 @@ fn list_value_byte_ends<'a>(text: &str, value_ends: &'a [u32]) -> Cow<'a, [u32]>
 // ── Audit
 
 impl RecordAuditor {
+    fn time_audit_batch(&mut self, batch: &RecordBatch) -> u32 {
+        let started_at = read_clock();
+        let record_count = self.audit_batch(batch);
+        self.audit_duration += read_clock() - started_at;
+        record_count
+    }
+
     fn audit_batch(&mut self, batch: &RecordBatch) -> u32 {
         let values = list_batch_values(batch);
         let mut record_start = 0;
@@ -795,6 +836,12 @@ fn construct_converter_column(kind: u16, source_index: usize) -> ConverterColumn
 }
 
 impl RecordConverter {
+    fn time_convert_batch(&mut self, batch: &RecordBatch) {
+        let started_at = read_clock();
+        self.convert_batch(batch);
+        self.conversion_duration += read_clock() - started_at;
+    }
+
     // A record too short to reach a column has no value there.
     fn convert_batch(&mut self, batch: &RecordBatch) {
         let values = list_batch_values(batch);
@@ -983,6 +1030,23 @@ mod tests {
         assert_eq!((summaries[1].unit_counts.clone(), summaries[1].plain_number_value_count), (vec![("$", 1)], 2));
         assert_eq!((summaries[2].value_count, summaries[2].blank_value_count, summaries[2].empty_value_count), (2, 1, 0));
         assert_eq!((summaries[3].value_count, summaries[3].empty_value_count), (1, 2));
+    }
+
+    #[test]
+    fn times_the_audit_and_the_conversion_apart_from_the_read() {
+        let text = "Name,Amount\n".to_string() + &"Ada,1.5\n".repeat(50_000);
+
+        let mut auditor = RecordAuditor::new(construct_source(b','), true);
+        assert_eq!(auditor.audit_duration(), 0.0);
+        auditor.push_chunk(text.as_bytes());
+        auditor.finish(true);
+        assert!(auditor.audit_duration() > 0.0);
+
+        let mut converter = RecordConverter::new(construct_source(b','), true, &[KIND_TEXT, KIND_NUMERIC], &[0, 1], 1);
+        assert_eq!(converter.conversion_duration(), 0.0);
+        converter.push_chunk(text.as_bytes());
+        converter.finish(true);
+        assert!(converter.conversion_duration() > 0.0);
     }
 
     #[test]
