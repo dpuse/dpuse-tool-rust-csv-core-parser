@@ -1,8 +1,6 @@
 //! Audits and converts records inside WebAssembly, so that no value crosses into JavaScript to be read there. An audit
 //! hands over only what it found in each column, and a load hands over each column's values already read as its type.
 
-use std::borrow::Cow;
-
 use serde::Serialize;
 use serde::ser::SerializeMap;
 use wasm_bindgen::prelude::*;
@@ -13,7 +11,7 @@ use crate::inference::column_tally::{ColumnLocale, ColumnSummary, ColumnTally, D
 use crate::inference::conversion::{ColumnConversion, StoreValue, convert_value, derive_unit};
 use crate::inference::text_formats::TextFormatId;
 use crate::inference::{DataTypeId, DateOrderId, DecimalSeparatorId, trim};
-use crate::{RecordBatch, RecordSource, serialize_issues};
+use crate::{RecordBatch, RecordSource, list_utf16_ends, serialize_issues};
 
 // ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -215,7 +213,7 @@ pub struct ConvertedBatch {
 
 // One column's values. Every column has a state for each record. A number or a time is in 'numbers', at its record's
 // place. A whole number too large to be exact there is in 'big_ints', which holds only those, in record order. Text is
-// joined into 'text', and each record's ends at its entry in 'text_ends', counted in UTF-16 code units.
+// joined into 'text', and each record's ends at its entry in 'text_ends', counted in bytes, as Arrow keeps them.
 #[derive(Default)]
 struct ConvertedColumn {
     big_ints: Vec<i64>,
@@ -224,7 +222,6 @@ struct ConvertedColumn {
     states: Vec<u8>,
     text: String,
     text_ends: Vec<u32>,
-    text_length: u32,
 }
 
 // ── Constants ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -489,9 +486,13 @@ impl ConvertedBatch {
         core::mem::take(&mut self.columns[column_index].text)
     }
 
+    /// Where each record's text ends, counted in UTF-16 code units so JavaScript can slice the values out directly.
+    /// Taken before the text, which the ends are counted from.
     #[wasm_bindgen(js_name = takeTextEnds)]
     pub fn take_text_ends(&mut self, column_index: usize) -> Vec<u32> {
-        core::mem::take(&mut self.columns[column_index].text_ends)
+        let column = &mut self.columns[column_index];
+        let text_ends = core::mem::take(&mut column.text_ends);
+        list_utf16_ends(&column.text, text_ends)
     }
 
     // ── Arrow ─ A column as Apache Arrow keeps it, for a store that takes Arrow, so no value is read in JavaScript. A
@@ -559,9 +560,7 @@ impl ConvertedBatch {
     /// Where each value of the column's text starts, in bytes, and where the last ends. Taken before the text.
     #[wasm_bindgen(js_name = takeArrowTextOffsets)]
     pub fn take_arrow_text_offsets(&mut self, column_index: usize) -> Vec<i32> {
-        let column = &self.columns[column_index];
-        let value_byte_ends = list_value_byte_ends(&column.text, &column.text_ends);
-        core::iter::once(0).chain(value_byte_ends.iter().map(|value_byte_end| *value_byte_end as i32)).collect()
+        core::iter::once(0).chain(self.columns[column_index].text_ends.iter().map(|text_end| *text_end as i32)).collect()
     }
 
     /// The column's text as one run of UTF-8 bytes.
@@ -595,34 +594,14 @@ fn read_clock() -> f64 {
 // The values of a batch's records, in order. A value with nothing written, such as ',,', is None, and an empty quoted
 // value, '""', is empty text, so the two can still be told apart.
 fn list_batch_values(batch: &RecordBatch) -> Vec<Option<&str>> {
-    let value_byte_ends = list_value_byte_ends(&batch.text, &batch.value_ends);
-    let mut values = Vec::with_capacity(value_byte_ends.len());
+    let mut values = Vec::with_capacity(batch.value_ends.len());
     let mut value_start = 0;
-    for (value_index, value_byte_end) in value_byte_ends.iter().enumerate() {
-        let value_end = *value_byte_end as usize;
+    for (value_index, value_end) in batch.value_ends.iter().enumerate() {
+        let value_end = *value_end as usize;
         values.push(if value_end == value_start && batch.value_quoted[value_index] != 1 { None } else { Some(&batch.text[value_start..value_end]) });
         value_start = value_end;
     }
     values
-}
-
-// A batch says where each value ends in UTF-16 code units, for JavaScript. In text that is all ASCII, which most is,
-// those are also the ends in bytes. Otherwise the text is walked once to find them.
-fn list_value_byte_ends<'a>(text: &str, value_ends: &'a [u32]) -> Cow<'a, [u32]> {
-    if text.is_ascii() {
-        return Cow::Borrowed(value_ends);
-    }
-    let mut value_byte_ends = Vec::with_capacity(value_ends.len());
-    let mut characters = text.char_indices();
-    let mut unit_count = 0;
-    for value_end in value_ends {
-        while unit_count < *value_end {
-            let Some((_, character)) = characters.next() else { break };
-            unit_count += character.len_utf16() as u32;
-        }
-        value_byte_ends.push(characters.offset() as u32);
-    }
-    Cow::Owned(value_byte_ends)
 }
 
 // ── Audit
@@ -873,7 +852,8 @@ impl RecordConverter {
     }
 
     fn take_pending_batch(&mut self) -> ConvertedBatch {
-        let empty_columns = self.columns.iter().map(|_| ConvertedColumn::default()).collect();
+        // The next batch will hold about as much as this one, so its columns start with the room, not regrow to it.
+        let empty_columns = self.pending_columns.iter().map(ConvertedColumn::with_capacity_of).collect();
         let columns = core::mem::replace(&mut self.pending_columns, empty_columns);
         ConvertedBatch { columns, record_count: core::mem::take(&mut self.pending_record_count) }
     }
@@ -905,6 +885,17 @@ fn round_as_javascript(number: f64) -> f64 {
 }
 
 impl ConvertedColumn {
+    fn with_capacity_of(column: &ConvertedColumn) -> ConvertedColumn {
+        ConvertedColumn {
+            big_ints: Vec::with_capacity(column.big_ints.len()),
+            invalid_value_count: 0,
+            numbers: Vec::with_capacity(column.numbers.len()),
+            states: Vec::with_capacity(column.states.len()),
+            text: String::with_capacity(column.text.len()),
+            text_ends: Vec::with_capacity(column.text_ends.len()),
+        }
+    }
+
     fn push_value(&mut self, store_value: Option<StoreValue>, data_type_id: DataTypeId) {
         match store_value {
             Some(StoreValue::Text(text)) => self.push_text(Some(text)),
@@ -931,9 +922,8 @@ impl ConvertedColumn {
     fn push_text(&mut self, text: Option<&str>) {
         if let Some(text) = text {
             self.text.push_str(text);
-            self.text_length += if text.is_ascii() { text.len() as u32 } else { text.encode_utf16().count() as u32 };
         }
-        self.text_ends.push(self.text_length);
+        self.text_ends.push(self.text.len() as u32);
         self.states.push(if text.is_some() { STATE_VALUE } else { STATE_NULL });
     }
 }
@@ -958,7 +948,6 @@ mod tests {
     impl TestSource {
         fn read_lines(&mut self, is_final: bool) -> RecordBatch {
             let mut batch = RecordBatch { text: String::new(), value_ends: Vec::new(), value_quoted: Vec::new(), record_value_counts: Vec::new() };
-            let mut text_length = 0;
             let delimiter = self.delimiter;
             let bytes = core::mem::take(&mut self.pending_bytes);
             let mut rest: &[u8] = &bytes;
@@ -978,9 +967,8 @@ mod tests {
                     let is_quoted = value == "\"\"";
                     if !is_quoted {
                         batch.text.push_str(value);
-                        text_length += value.encode_utf16().count() as u32;
                     }
-                    batch.value_ends.push(text_length);
+                    batch.value_ends.push(batch.text.len() as u32);
                     batch.value_quoted.push(u8::from(is_quoted));
                     value_count += 1;
                 }
@@ -1080,9 +1068,9 @@ mod tests {
         // 'x' is not a number, '1.5' is not whole, and no value fits a column of no type. 'NULL' and '""' are no value.
         assert_eq!(batch.invalid_value_counts(), vec![0, 1, 0, 0, 0, 1, 2]);
 
-        assert_eq!((batch.take_text(0), batch.take_text_ends(0), batch.take_states(0)), (" é short".to_string(), vec![3, 3, 3, 8], vec![1, 0, 1, 1]));
+        assert_eq!((batch.take_text_ends(0), batch.take_text(0), batch.take_states(0)), (vec![3, 3, 3, 8], " é short".to_string(), vec![1, 0, 1, 1]));
         assert_eq!((batch.take_numbers(1), batch.take_states(1)), (vec![1.5, 0.0, 0.5, 0.0], vec![1, 0, 1, 0]));
-        assert_eq!((batch.take_text(2), batch.take_text_ends(2), batch.take_states(2)), ("€%".to_string(), vec![1, 1, 2, 2], vec![1, 0, 1, 0]));
+        assert_eq!((batch.take_text_ends(2), batch.take_text(2), batch.take_states(2)), (vec![1, 1, 2, 2], "€%".to_string(), vec![1, 0, 1, 0]));
         assert_eq!(batch.take_states(3), vec![1, 2, 0, 0]);
         assert_eq!((batch.take_numbers(4), batch.take_states(4)), (vec![1_712_102_400_000.0, 0.0, 1_767_225_600_000.0, 0.0], vec![1, 0, 1, 0]));
         assert_eq!((batch.take_numbers(5), batch.take_big_ints(5), batch.take_states(5)), (vec![0.0, 0.0, 7.0, 0.0], vec![9_007_199_254_740_993], vec![2, 0, 1, 0]));

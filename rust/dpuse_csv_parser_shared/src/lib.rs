@@ -40,8 +40,8 @@ pub struct RecordCounts {
 
 /// The records completed by one call of a reader, packed so that crossing into JavaScript costs a few copies rather
 /// than one per value. The values are joined into `text`, and each ends at its entry in `value_ends`, counted in
-/// UTF-16 code units so JavaScript can slice them out directly. The parts are public for a reader to fill, and are
-/// kept from JavaScript, which takes them through the methods.
+/// bytes, as the audit and the conversion read them. The parts are public for a reader to fill, and are kept from
+/// JavaScript, which takes them through the methods.
 #[wasm_bindgen]
 pub struct RecordBatch {
     #[wasm_bindgen(skip)]
@@ -63,9 +63,12 @@ impl RecordBatch {
         core::mem::take(&mut self.text)
     }
 
+    /// Where each value ends, counted in UTF-16 code units so JavaScript can slice the values out directly. Taken
+    /// before the text, which the ends are counted from.
     #[wasm_bindgen(js_name = takeValueEnds)]
     pub fn take_value_ends(&mut self) -> Vec<u32> {
-        core::mem::take(&mut self.value_ends)
+        let value_ends = core::mem::take(&mut self.value_ends);
+        list_utf16_ends(&self.text, value_ends)
     }
 
     #[wasm_bindgen(js_name = takeValueQuoted)]
@@ -89,6 +92,24 @@ pub struct RecordIssue {
     pub end_line_number: Option<u32>, // The line the problem is on, when it is past the record's first.
     pub field_number: u32, // The value's position in its record, counting from 1.
     pub value: Option<String>, // The value or character at fault, shortened when long.
+}
+
+/// Ends counted in bytes, as ends counted in UTF-16 code units, for JavaScript. In text that is all ASCII, which most
+/// is, the two are the same. Otherwise the text is walked once to count them.
+pub(crate) fn list_utf16_ends(text: &str, byte_ends: Vec<u32>) -> Vec<u32> {
+    if text.is_ascii() {
+        return byte_ends;
+    }
+    let mut utf16_ends = Vec::with_capacity(byte_ends.len());
+    let mut characters = text.char_indices().peekable();
+    let mut unit_count = 0;
+    for byte_end in byte_ends {
+        while let Some((_, character)) = characters.next_if(|(byte_index, _)| (*byte_index as u32) < byte_end) {
+            unit_count += character.len_utf16() as u32;
+        }
+        utf16_ends.push(unit_count);
+    }
+    utf16_ends
 }
 
 /// The issues as JavaScript takes them, the same from every parser.

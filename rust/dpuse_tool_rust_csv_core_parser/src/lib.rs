@@ -211,11 +211,10 @@ pub struct RecordReader {
     line_count: u32,
     non_uniform_record_count: u32,
     record_count: u32,
-    batch_text_length: u32, // The batch's text length in UTF-16 code units.
     batch: RecordBatch,
     complete_batch_text_byte_length: usize, // Where the last complete record ends in the batch. A batch holds only
-    complete_batch_text_length: u32, // complete records, so the values of one still being read wait for the next.
-    complete_batch_value_count: usize,
+    complete_batch_value_count: usize, // complete records, so the values of one still being read wait for the next.
+    counted_batch_text_byte_length: usize, // How much of the batch's text has had its replacement characters counted.
     quote_state: QuoteState,
     record_start_line_count: u32, // `line_count` where the record being read started.
     is_record_bad: bool, // A value of the record being read is malformed, so the record is left out when it ends.
@@ -254,11 +253,10 @@ impl RecordReader {
             line_count: 0,
             non_uniform_record_count: 0,
             record_count: 0,
-            batch_text_length: 0,
             batch: RecordBatch { text: String::new(), value_ends: Vec::new(), value_quoted: Vec::new(), record_value_counts: Vec::new() },
             complete_batch_text_byte_length: 0,
-            complete_batch_text_length: 0,
             complete_batch_value_count: 0,
+            counted_batch_text_byte_length: 0,
             quote_state: QuoteState::Unquoted,
             record_start_line_count: 0,
             is_record_bad: false,
@@ -366,6 +364,7 @@ impl RecordReader {
     // Lines are counted as the bytes are read into values, not a chunk at a time, so `line_count` is the line the reader
     // is on when it finds a problem.
     fn read(&mut self, input: &[u8], is_final: bool) {
+        let checked_text = CheckedText::new(input);
         let mut offset = 0;
         loop {
             if self.is_at_record_start {
@@ -380,7 +379,8 @@ impl RecordReader {
                 self.is_at_field_start = false;
                 self.is_at_record_start = false;
                 let rest = &input[offset..];
-                if let Some(read_count) = if self.is_field_quoted { self.read_quoted_value(rest) } else { self.read_plain_value(rest) } {
+                let checked_rest = checked_text.read_from(offset);
+                if let Some(read_count) = if self.is_field_quoted { self.read_quoted_value(rest, checked_rest) } else { self.read_plain_value(rest, checked_rest) } {
                     offset += read_count;
                     continue;
                 }
@@ -448,8 +448,9 @@ impl RecordReader {
     // line ending and holds no quote. This is nearly every value, and `csv-core` would copy it a byte at a time into its
     // own storage before it is copied again. Returns how many bytes were read, the delimiter or line ending included, or
     // None for a value `csv-core` must read: one that carries on into the next chunk, or one with a quote in it, which is
-    // a problem to report.
-    fn read_plain_value(&mut self, input: &[u8]) -> Option<usize> {
+    // a problem to report. 'checked_input' is the same text where the chunk is known to be valid from here on, so the
+    // value is not checked again.
+    fn read_plain_value(&mut self, input: &[u8], checked_input: Option<&str>) -> Option<usize> {
         let delimiter = self.delimiter;
         let value_length = input.iter().position(|&byte| byte == delimiter || byte == b'\n' || byte == b'\r' || byte == QUOTE)?;
         let end_byte = input[value_length];
@@ -462,7 +463,10 @@ impl RecordReader {
         self.count_lines(&input[value_length..=value_length]);
         self.previous_byte = end_byte;
         self.is_reader_stale = true;
-        self.push_value(&input[..value_length]);
+        match checked_input.and_then(|text| text.get(..value_length)) {
+            Some(value) => self.push_text(value),
+            None => self.push_value(&input[..value_length]),
+        }
         if end_byte == delimiter {
             self.is_at_field_start = true;
         } else {
@@ -475,8 +479,8 @@ impl RecordReader {
     // the quotes, and a delimiter or line ending straight after them. Returns how many bytes were read, or None for a
     // value `csv-core` must read: one that carries on into the next chunk, one with an escaped quote, or one with text
     // after its closing quote, which is a problem to report. The text's last value, with nothing after its closing quote,
-    // is also left to `csv-core`.
-    fn read_quoted_value(&mut self, input: &[u8]) -> Option<usize> {
+    // is also left to `csv-core`. 'checked_input' is the same text where the chunk is known to be valid from here on.
+    fn read_quoted_value(&mut self, input: &[u8], checked_input: Option<&str>) -> Option<usize> {
         let closing_index = 1 + input[1..].iter().position(|&byte| byte == QUOTE)?;
         let end_index = closing_index + 1;
         let end_byte = *input.get(end_index)?;
@@ -492,7 +496,10 @@ impl RecordReader {
         self.count_lines(&input[end_index..=end_index]);
         self.previous_byte = end_byte;
         self.is_reader_stale = true;
-        self.push_value(value_bytes);
+        match checked_input.and_then(|text| text.get(1..closing_index)) {
+            Some(value) => self.push_text(value),
+            None => self.push_value(value_bytes),
+        }
         if end_byte == self.delimiter {
             self.is_at_field_start = true;
         } else {
@@ -622,32 +629,35 @@ impl RecordReader {
         self.field_bytes.clear();
     }
 
-    // A value is almost always valid UTF-8, which 'from_utf8' checks many bytes at a time. 'from_utf8_lossy' checks a
-    // byte at a time, so it only converts a value that is not.
+    // A value whose bytes have not been checked. It is almost always valid UTF-8, which 'from_utf8' checks many bytes
+    // at a time. 'from_utf8_lossy' checks a byte at a time, so it only converts a value that is not.
     fn push_value(&mut self, value_bytes: &[u8]) {
-        // A value with nothing in it adds no text. Items often hold many, so they skip the checks.
-        if !value_bytes.is_empty() {
-            let lossy_value;
-            let value: &str = match std::str::from_utf8(value_bytes) {
-                Ok(value) => value,
-                Err(_) => {
-                    lossy_value = String::from_utf8_lossy(value_bytes).into_owned();
-                    &lossy_value
-                }
-            };
-            if value.is_ascii() {
-                self.batch_text_length += value.len() as u32;
-            } else {
-                self.batch_text_length += value.encode_utf16().count() as u32;
-                self.replacement_character_count += value.matches(REPLACEMENT_CHARACTER).count() as u32;
+        match std::str::from_utf8(value_bytes) {
+            Ok(value) => self.push_text(value),
+            Err(_) => {
+                let lossy_value = String::from_utf8_lossy(value_bytes).into_owned();
+                self.push_text(&lossy_value);
             }
-            self.batch.text.push_str(value);
         }
-        self.batch.value_ends.push(self.batch_text_length);
+    }
+
+    fn push_text(&mut self, value: &str) {
+        self.batch.text.push_str(value);
+        self.batch.value_ends.push(self.batch.text.len() as u32);
         self.batch.value_quoted.push(u8::from(self.is_field_quoted));
         self.is_field_quoted = false;
         self.quote_state = QuoteState::Unquoted;
         self.record_value_count += 1;
+    }
+
+    // Replacement characters are counted in the text added to the batch since the last count, a run at a time rather
+    // than a value at a time. Text is counted before any of it is taken back out, so a record left out still counts.
+    fn count_replacement_characters(&mut self) {
+        let uncounted_text = &self.batch.text[self.counted_batch_text_byte_length..];
+        if !uncounted_text.is_ascii() {
+            self.replacement_character_count += uncounted_text.matches(REPLACEMENT_CHARACTER).count() as u32;
+        }
+        self.counted_batch_text_byte_length = self.batch.text.len();
     }
 
     // Records are uneven when their number of values differs from the first record's, as csv-parse counts them.
@@ -660,10 +670,11 @@ impl RecordReader {
             }
             self.is_record_bad = false;
             self.is_record_cut = false;
+            self.count_replacement_characters();
             self.batch.text.truncate(self.complete_batch_text_byte_length);
             self.batch.value_ends.truncate(self.complete_batch_value_count);
             self.batch.value_quoted.truncate(self.complete_batch_value_count);
-            self.batch_text_length = self.complete_batch_text_length;
+            self.counted_batch_text_byte_length = self.complete_batch_text_byte_length;
             self.record_value_count = 0;
             self.is_at_record_start = true;
             self.is_at_field_start = true;
@@ -680,28 +691,51 @@ impl RecordReader {
         self.is_at_record_start = true;
         self.is_at_field_start = true;
         self.complete_batch_text_byte_length = self.batch.text.len();
-        self.complete_batch_text_length = self.batch_text_length;
         self.complete_batch_value_count = self.batch.value_ends.len();
     }
 
+    // The next batch will hold about as much as this one, so its parts start with the room, not regrow to it.
     fn take_batch(&mut self) -> RecordBatch {
-        let pending_text = self.batch.text.split_off(self.complete_batch_text_byte_length);
+        self.count_replacement_characters();
+        let complete_text_byte_length = self.complete_batch_text_byte_length as u32;
+        let mut pending_text = self.batch.text.split_off(self.complete_batch_text_byte_length);
         let pending_value_ends = self.batch.value_ends.split_off(self.complete_batch_value_count);
-        let pending_value_quoted = self.batch.value_quoted.split_off(self.complete_batch_value_count);
-        let complete_text_length = self.complete_batch_text_length;
-        self.batch_text_length -= complete_text_length;
+        let mut pending_value_quoted = self.batch.value_quoted.split_off(self.complete_batch_value_count);
+        pending_text.reserve(self.batch.text.len());
+        pending_value_quoted.reserve(self.batch.value_quoted.len());
+        let mut value_ends = Vec::with_capacity(pending_value_ends.len() + self.batch.value_ends.len());
+        value_ends.extend(pending_value_ends.into_iter().map(|value_end| value_end - complete_text_byte_length));
+        let record_value_counts = Vec::with_capacity(self.batch.record_value_counts.len());
         self.complete_batch_text_byte_length = 0;
-        self.complete_batch_text_length = 0;
         self.complete_batch_value_count = 0;
-        core::mem::replace(
-            &mut self.batch,
-            RecordBatch {
-                text: pending_text,
-                value_ends: pending_value_ends.into_iter().map(|value_end| value_end - complete_text_length).collect(),
-                value_quoted: pending_value_quoted,
-                record_value_counts: Vec::new(),
-            },
-        )
+        self.counted_batch_text_byte_length = pending_text.len();
+        core::mem::replace(&mut self.batch, RecordBatch { text: pending_text, value_ends, value_quoted: pending_value_quoted, record_value_counts })
+    }
+}
+
+// The part of a chunk that is valid UTF-8, checked once for the whole chunk, many bytes at a time, so that a value read
+// straight from the chunk is not checked again by itself.
+struct CheckedText<'a> {
+    start: usize, // Where the checked text starts in the chunk.
+    text: &'a str,
+}
+
+impl<'a> CheckedText<'a> {
+    // A chunk can start part way through a character the chunk before it ended in, so the rest of that character is
+    // stepped over. The text ends at the first byte that is not valid, which is often a character the chunk ends in.
+    fn new(input: &'a [u8]) -> CheckedText<'a> {
+        let start = input.iter().take(3).take_while(|&&byte| byte & 0xC0 == 0x80).count();
+        let bytes = &input[start..];
+        let text = match std::str::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or(""),
+        };
+        CheckedText { start, text }
+    }
+
+    // The chunk's text from 'offset' to the end of what is valid, or None where 'offset' is outside it.
+    fn read_from(&self, offset: usize) -> Option<&'a str> {
+        self.text.get(offset.checked_sub(self.start)?..)
     }
 }
 

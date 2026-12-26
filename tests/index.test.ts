@@ -353,6 +353,26 @@ describe('Tool', () => {
             expect(cleanSummary.replacementCharacterCount).toBe(0);
         });
 
+        it('reads short values around a character split between chunks, and the values after a byte that is not text', async () => {
+            const splitBytes = new TextEncoder().encode('é,ü\nñ,ö\n');
+            const splitStream = createByteStream(splitBytes.subarray(0, 7), splitBytes.subarray(7)); // The first chunk ends inside 'ñ'.
+            const invalidStream = createByteStream(new Uint8Array([0x61, 0x2c, 0xe9, 0x0a, 0xc3, 0xa9, 0x2c, 0x62, 0x0a])); // 'a', a byte that is not text, then 'é,b'.
+
+            const { chunks: splitChunks, summary: splitSummary } = await parseStream(splitStream);
+            const { chunks: invalidChunks, summary: invalidSummary } = await parseStream(invalidStream);
+
+            expect(listValues(splitChunks)).toEqual([
+                ['é', 'ü'],
+                ['ñ', 'ö']
+            ]);
+            expect(splitSummary.replacementCharacterCount).toBe(0);
+            expect(listValues(invalidChunks)).toEqual([
+                ['a', REPLACEMENT_CHARACTER],
+                ['é', 'b']
+            ]);
+            expect(invalidSummary.replacementCharacterCount).toBe(1);
+        });
+
         it('hands records over in chunks of the size asked for', async () => {
             const { chunks } = await parseStream(createStream('1\n2\n3\n4\n5\n'), { chunkSize: 2 });
 

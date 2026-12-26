@@ -444,8 +444,8 @@ function unpackConvertedBatch(batch: RustModule.ConvertedBatch, columnConfigs: C
                 return { milliseconds: batch.takeNumbers(columnIndex), states: batch.takeStates(columnIndex), typeId };
             case 'string': {
                 const states = batch.takeStates(columnIndex);
+                const textEnds = batch.takeTextEnds(columnIndex); // Taken before the text they are counted from.
                 const text = batch.takeText(columnIndex);
-                const textEnds = batch.takeTextEnds(columnIndex);
                 let valueStart = 0;
                 const values = Array.from(states, (state, index) => {
                     const valueEnd = textEnds[index] ?? valueStart;
@@ -544,8 +544,8 @@ function takeIssues(recordReader: RustModule.RecordAuditor | RustModule.RecordCo
 // an empty quoted value, '""', stays an empty string, so the two can still be told apart.
 function unpackRecordBatch(batch: RustModule.RecordBatch): ParsedRecord[] {
     const recordValueCounts = batch.takeRecordValueCounts();
+    const valueEnds = batch.takeValueEnds(); // Taken before the text they are counted from.
     const text = batch.takeText();
-    const valueEnds = batch.takeValueEnds();
     const valueQuoted = batch.takeValueQuoted();
     batch.free();
     const records: ParsedRecord[] = [];
