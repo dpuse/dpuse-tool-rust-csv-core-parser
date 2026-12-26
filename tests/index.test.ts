@@ -9,6 +9,7 @@ import type { ConvertStreamOptions, ParsedRecord, ParseStreamOptions, ParseStrea
 import type { StreamAudit, ToolConfig } from '@dpuse/dpuse-shared';
 
 // ── Local Framework
+import type { ReaderId } from '@/index';
 import { listConvertedValues, Tool } from '@/index';
 
 // ── Mocks ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -91,7 +92,8 @@ function transpose(columns: StoreValue[][]): StoreValue[][] {
     return (columns[0] ?? []).map((_, recordIndex) => columns.map((column) => column[recordIndex] ?? null));
 }
 
-describe('Tool', () => {
+// Every test runs with each of the Rust core's readers, which must give the same records, counts and issues.
+describe.each<ReaderId>(['csvCore', 'simdCsv'])('Tool reading with %s', (readerId) => {
     beforeAll(async () => {
         const wasmBytes = await readFile(WASM_URL);
         vi.stubGlobal(
@@ -101,7 +103,7 @@ describe('Tool', () => {
     });
 
     it('describes itself', () => {
-        expect(new Tool(TOOL_CONFIGS).config).toEqual({ id: 'rust-csv-core', name: 'Rust Core CSV', version: '0.1.0' });
+        expect(new Tool(TOOL_CONFIGS, readerId).config).toEqual({ id: 'rust-csv-core', name: 'Rust Core CSV', version: '0.1.0' });
     });
 
     describe('parseStream', () => {
@@ -112,7 +114,7 @@ describe('Tool', () => {
             options: Partial<ParseStreamOptions> = {}
         ): Promise<{ chunks: ParsedRecord[][]; summary: ParseStreamSummary }> {
             const chunks: ParsedRecord[][] = [];
-            const parsing = new Tool(TOOL_CONFIGS).parseStream(stream, { ...parseStreamOptions, ...options });
+            const parsing = new Tool(TOOL_CONFIGS, readerId).parseStream(stream, { ...parseStreamOptions, ...options });
             let result = await parsing.next();
             while (result.done !== true) {
                 chunks.push(result.value.records);
@@ -352,7 +354,7 @@ describe('Tool', () => {
                 controller.enqueue(new TextEncoder().encode('1\n2\n'));
             });
             const stream = new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 });
-            const parsing = new Tool(TOOL_CONFIGS).parseStream(stream, { ...parseStreamOptions, chunkSize: 2 });
+            const parsing = new Tool(TOOL_CONFIGS, readerId).parseStream(stream, { ...parseStreamOptions, chunkSize: 2 });
 
             await parsing.next();
             const pullCount = pull.mock.calls.length;
@@ -414,7 +416,7 @@ describe('Tool', () => {
     describe('parsePreview', () => {
         it('finds the delimiter and reads every record, with no issues', async () => {
             const bytes = new TextEncoder().encode('a;b\n1;"2"\n');
-            const result = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'utf-8', isComplete: true, valueDelimiterIds: [',', ';'] });
+            const result = await new Tool(TOOL_CONFIGS, readerId).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'utf-8', isComplete: true, valueDelimiterIds: [',', ';'] });
 
             expect(result.valueDelimiterId).toBe(';');
             expect(result.recordDelimiterId).toBe('\n');
@@ -424,7 +426,7 @@ describe('Tool', () => {
 
         it('reports a malformed record in a preview and leaves it out, as parseStream does', async () => {
             const bytes = new TextEncoder().encode('a,b\n1,"x"y\n2,ok\n');
-            const result = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'utf-8', isComplete: true, valueDelimiterIds: [','] });
+            const result = await new Tool(TOOL_CONFIGS, readerId).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'utf-8', isComplete: true, valueDelimiterIds: [','] });
 
             expect(result.parsedRecords).toEqual([
                 ['a', 'b'],
@@ -436,8 +438,8 @@ describe('Tool', () => {
         it('takes a quote left open at the end of a preview cut short as a value it stopped in, not an issue', async () => {
             const bytes = new TextEncoder().encode('a,b\n1,"x\n2');
             const options = { dataFormatId: 'dtv' as const, encodingId: 'utf-8', valueDelimiterIds: [',' as const] };
-            const cutShort = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { ...options, isComplete: false });
-            const whole = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { ...options, isComplete: true });
+            const cutShort = await new Tool(TOOL_CONFIGS, readerId).parsePreview(bytes, { ...options, isComplete: false });
+            const whole = await new Tool(TOOL_CONFIGS, readerId).parsePreview(bytes, { ...options, isComplete: true });
 
             expect(cutShort.parsedRecords).toEqual([['a', 'b']]);
             expect(cutShort.issues).toEqual([]);
@@ -447,8 +449,8 @@ describe('Tool', () => {
         it('leaves out the record a preview cut short stops part way through, without an issue', async () => {
             const bytes = new TextEncoder().encode('1,a\n2,b\n3,c');
             const options = { dataFormatId: 'dtv' as const, encodingId: 'utf-8', valueDelimiterIds: [',' as const] };
-            const cutShort = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { ...options, isComplete: false });
-            const whole = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { ...options, isComplete: true });
+            const cutShort = await new Tool(TOOL_CONFIGS, readerId).parsePreview(bytes, { ...options, isComplete: false });
+            const whole = await new Tool(TOOL_CONFIGS, readerId).parsePreview(bytes, { ...options, isComplete: true });
 
             expect(cutShort.parsedRecords).toEqual([
                 ['1', 'a'],
@@ -464,7 +466,7 @@ describe('Tool', () => {
 
         it('keeps every record of a preview cut short at a line ending', async () => {
             const bytes = new TextEncoder().encode('1,a\n2,b\n');
-            const result = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'utf-8', isComplete: false, valueDelimiterIds: [','] });
+            const result = await new Tool(TOOL_CONFIGS, readerId).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'utf-8', isComplete: false, valueDelimiterIds: [','] });
 
             expect(result.parsedRecords).toEqual([
                 ['1', 'a'],
@@ -474,14 +476,14 @@ describe('Tool', () => {
 
         it('reads a preview in another encoding as UTF-8, as parseStream does', async () => {
             const bytes = new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x3b, 0x31, 0x0a]); // 'café;1' in windows-1252.
-            const result = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'windows-1252', isComplete: true, valueDelimiterIds: [';'] });
+            const result = await new Tool(TOOL_CONFIGS, readerId).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'windows-1252', isComplete: true, valueDelimiterIds: [';'] });
 
             expect(result.parsedRecords).toEqual([['café', '1']]);
         });
 
         it('reads a preview in an encoding the browser cannot read through the shared decoder, as parseStream does', async () => {
             const bytes = new Uint8Array([0x63, 0x61, 0x66, 0x82, 0x3b, 0x31, 0x0a]); // 'café;1' in cp850.
-            const result = await new Tool(TOOL_CONFIGS).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'cp850', isComplete: true, valueDelimiterIds: [';'] });
+            const result = await new Tool(TOOL_CONFIGS, readerId).parsePreview(bytes, { dataFormatId: 'dtv', encodingId: 'cp850', isComplete: true, valueDelimiterIds: [';'] });
 
             expect(result.parsedRecords).toEqual([['café', '1']]);
         });
@@ -506,7 +508,7 @@ describe('Tool', () => {
 
         async function auditStream(stream: ReadableStream<Uint8Array>, options: Partial<AuditStreamOptions> = {}): Promise<{ recordCounts: number[]; streamAudit: StreamAudit }> {
             const recordCounts: number[] = [];
-            const auditing = new Tool(TOOL_CONFIGS).auditStream(stream, { ...auditStreamOptions, ...options });
+            const auditing = new Tool(TOOL_CONFIGS, readerId).auditStream(stream, { ...auditStreamOptions, ...options });
             let result = await auditing.next();
             while (result.done !== true) {
                 recordCounts.push(result.value.recordCount);
@@ -650,7 +652,7 @@ describe('Tool', () => {
             options: Partial<ConvertStreamOptions> & Pick<ConvertStreamOptions, 'columnConfigs'>
         ): Promise<{ chunks: ConvertedRecordsChunk[]; summary: ParseStreamSummary }> {
             const chunks: ConvertedRecordsChunk[] = [];
-            const converting = new Tool(TOOL_CONFIGS).convertStream(stream, { ...convertStreamOptions, ...options });
+            const converting = new Tool(TOOL_CONFIGS, readerId).convertStream(stream, { ...convertStreamOptions, ...options });
             let result = await converting.next();
             while (result.done !== true) {
                 chunks.push(result.value);
@@ -768,5 +770,57 @@ describe('Tool', () => {
 
             await expect(convertStream(stream, { abortSignal: abortController.signal, columnConfigs: [] })).rejects.toThrow('Stopped.');
         });
+    });
+});
+
+// 'simdCsv' takes only the lines it reads as 'csvCore' would and leaves the rest to it, so the two must agree wherever
+// the text is split into chunks: inside a quote, a line ending, a character, or a record only 'csvCore' can read.
+describe('Tool readers', () => {
+    const parseStreamOptions = { abortSignal: new AbortController().signal, chunkSize: undefined, dataFormatId: 'dtv', encodingId: 'utf-8', valueDelimiterId: ',' } as const;
+    const encoder = new TextEncoder();
+
+    async function parseStream(readerId: ReaderId, chunks: Uint8Array[]): Promise<{ records: ParsedRecord[]; summary: ParseStreamSummary }> {
+        const records: ParsedRecord[] = [];
+        const parsing = new Tool(TOOL_CONFIGS, readerId).parseStream(createByteStream(...chunks), parseStreamOptions);
+        let result = await parsing.next();
+        while (result.done !== true) {
+            records.push(...result.value.records);
+            result = await parsing.next();
+        }
+        return { records, summary: result.value };
+    }
+
+    beforeAll(async () => {
+        const wasmBytes = await readFile(WASM_URL);
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(() => Promise.resolve(new Response(wasmBytes, { headers: { 'Content-Type': 'application/wasm' } })))
+        );
+    });
+
+    it.each([
+        ['plain values', encoder.encode('a,b,c\n1,2,3\n,,\n4,5,6\n')],
+        ['no final line ending', encoder.encode('a,b\n1,2\n3,4')],
+        ['Windows line endings', encoder.encode('a,b\r\n1,2\r\n"x","y"\r\n\r\n3,4\r\n')],
+        ['old Mac line endings', encoder.encode('a,b\r1,2\r\r3,4\r')],
+        ['mixed line endings', encoder.encode('a,b\n\r1,2\r\n3\r4\n\n\n5,6\r\n\n')],
+        ['blank and space-only lines', encoder.encode('\n\na,b\n\n \n1,2\n\n')],
+        ['quoted values', encoder.encode('"a","b,c",d\n"1\n2","3\r\n4",""\n"",,"x"\n')],
+        ['escaped quotes', encoder.encode('"a""b","""",c\n"""x""","y""\n""z",""\n')],
+        ['a quote in the middle of a value', encoder.encode('a,b\njoh"n,landis\nbéatrice,babka\n1,2\n')],
+        ['text after a closing quote', encoder.encode('a,b\n"x"y,1\n"p" ,2\n"q""r"s,3\n4,5\n')],
+        ['a quote never closed', encoder.encode('a,b\n1,2\n"x,3\n4,5\n6,7\n')],
+        ['characters of several bytes', encoder.encode('é,日本\n😀,"ñ,ü"\nα,"β\nγ"\n')],
+        ['a byte order mark', Uint8Array.of(0xef, 0xbb, 0xbf, ...encoder.encode('a,b\n1,2\n'))],
+        ['bytes that are not text', Uint8Array.of(...encoder.encode('a,b\n1,'), 0xff, 0xfe, ...encoder.encode('\n"x'), 0xc3, ...encoder.encode('",2\n3,4\n'))]
+    ])('give the same records and summary for %s, wherever the text is split', async (_, bytes) => {
+        const expected = await parseStream('csvCore', [bytes]);
+        expect(await parseStream('simdCsv', [bytes])).toEqual(expected);
+        for (let firstEnd = 0; firstEnd <= bytes.length; firstEnd++) {
+            for (let secondEnd = firstEnd; secondEnd <= bytes.length; secondEnd++) {
+                const chunks = [bytes.subarray(0, firstEnd), bytes.subarray(firstEnd, secondEnd), bytes.subarray(secondEnd)];
+                expect(await parseStream('simdCsv', chunks), `split at ${String(firstEnd)} and ${String(secondEnd)}`).toEqual(expected);
+            }
+        }
     });
 });

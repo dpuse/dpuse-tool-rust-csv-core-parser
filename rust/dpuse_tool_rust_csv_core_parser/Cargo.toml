@@ -14,3 +14,5 @@ wasm-bindgen = "0.2"
 csv-core = "0.1"
 dpuse-csv-parser-shared = { path = "../dpuse_csv_parser_shared" } # The audit, the conversion and the batches, which every parser shares.
 console_error_panic_hook = "0.1"
+memchr = "2" # Finds the line endings and quotes the SIMD reader works between.
+simd-csv = "0.19" # The second reader, which splits whole lines into values many bytes at a time.

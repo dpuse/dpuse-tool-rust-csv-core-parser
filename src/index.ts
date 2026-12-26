@@ -12,6 +12,9 @@ import type * as RustModule from '../rust/dpuse_tool_rust_csv_core_parser/pkg/dp
 
 type RustBindings = typeof RustModule;
 
+// Which of the Rust core's two readers splits the text into records. Both give the same records, counts and issues.
+export type ReaderId = 'csvCore' | 'simdCsv';
+
 interface Utf8Transcoder {
     finish: () => Uint8Array;
     transcode: (bytes: Uint8Array) => Uint8Array;
@@ -70,14 +73,17 @@ const state: { rustBindingsPromise: Promise<RustBindings> | undefined } = {
 
 /**
  * Parses delimited text with a Rust core compiled to WebAssembly. The stream's bytes are handed over a slice at a time,
- * which every browser supports.
+ * which every browser supports. 'readerId' picks the reader: 'csvCore' reads every value with the 'csv-core' crate, and
+ * 'simdCsv' splits whole lines with the 'simd-csv' crate and leaves 'csv-core' only what that cannot read.
  */
 export class Tool implements ParserInterface {
     private readonly toolConfigs;
+    private readonly usesSimd;
     readonly config = config;
 
-    constructor(toolConfigs: ToolConfig[]) {
+    constructor(toolConfigs: ToolConfig[], readerId: ReaderId = 'csvCore') {
         this.toolConfigs = toolConfigs;
+        this.usesSimd = readerId === 'simdCsv';
     }
 
     /**
@@ -88,7 +94,7 @@ export class Tool implements ParserInterface {
         const { RecordReader } = await loadRustBindings();
         const transcoder = await constructUtf8Transcoder(options.encodingId, this.toolConfigs);
         options.abortSignal.throwIfAborted();
-        const recordReader = new RecordReader(convertDelimiterToByte(options.valueDelimiterId));
+        const recordReader = new RecordReader(convertDelimiterToByte(options.valueDelimiterId), this.usesSimd);
         const recordsPerChunk = Math.max(1, Math.floor(options.chunkSize ?? DEFAULT_CHUNK_SIZE));
         const reader = stream.getReader();
         // The stream may not be tied to the signal, so an abort cancels the read rather than waiting for the next chunk.
@@ -152,7 +158,7 @@ export class Tool implements ParserInterface {
         const decoder = await constructTextDecoder(options.encodingId, this.toolConfigs);
         return await parseDelimitedPreview(bytes, options, decoder, async (preview, delimiter, isComplete): Promise<{ issues: SampleIssue[]; records: ParsedRecord[] }> => {
             const transcoder = await constructUtf8Transcoder(preview.encodingId, this.toolConfigs);
-            const recordReader = new RecordReader(convertDelimiterToByte(delimiter));
+            const recordReader = new RecordReader(convertDelimiterToByte(delimiter), this.usesSimd);
             try {
                 const records = unpackRecordBatch(recordReader.pushChunk(transcoder == null ? preview.bytes : transcoder.transcode(preview.bytes)));
                 if (transcoder != null) {
@@ -176,7 +182,7 @@ export class Tool implements ParserInterface {
         const { createRecordAuditor } = await loadRustBindings();
         const transcoder = await constructUtf8Transcoder(options.encodingId, this.toolConfigs);
         options.abortSignal.throwIfAborted();
-        const recordAuditor = createRecordAuditor(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders !== false);
+        const recordAuditor = createRecordAuditor(convertDelimiterToByte(options.valueDelimiterId), this.usesSimd, options.hasHeaders !== false);
         let isHandedOver = false;
         try {
             for await (const slice of readSlices(stream, transcoder, options.abortSignal)) yield { recordCount: recordAuditor.pushChunk(slice) };
@@ -224,7 +230,7 @@ export class Tool implements ParserInterface {
         const recordsPerChunk = Math.max(1, Math.floor(options.chunkSize ?? DEFAULT_CHUNK_SIZE));
         const kinds = Uint16Array.from(columnConfigs, buildColumnKind);
         const sourceIndexes = Uint32Array.from(columnConfigs, (columnConfig, columnIndex) => columnConfig.derivedFromColumnIndex ?? columnIndex);
-        const recordConverter = createRecordConverter(convertDelimiterToByte(options.valueDelimiterId), options.hasHeaders, kinds, sourceIndexes, recordsPerChunk);
+        const recordConverter = createRecordConverter(convertDelimiterToByte(options.valueDelimiterId), this.usesSimd, options.hasHeaders, kinds, sourceIndexes, recordsPerChunk);
         let isHeaderPending = options.hasHeaders;
         let unpackDuration = 0; // Taking the values out of WebAssembly is part of converting them, so it is timed with it.
         const takeChunk = (batch: RustModule.ConvertedBatch): ConvertedRecordsChunk => {

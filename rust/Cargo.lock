@@ -51,6 +51,8 @@ dependencies = [
  "console_error_panic_hook",
  "csv-core",
  "dpuse-csv-parser-shared",
+ "memchr",
+ "simd-csv",
  "wasm-bindgen",
 ]
 
@@ -72,9 +74,9 @@ dependencies = [
 
 [[package]]
 name = "memchr"
-version = "2.8.0"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "once_cell"
@@ -164,6 +166,15 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "simd-csv"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1baec7903b952a258ac20c442b14b56eee3501e1f827c6611ac269d729f926c0"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
