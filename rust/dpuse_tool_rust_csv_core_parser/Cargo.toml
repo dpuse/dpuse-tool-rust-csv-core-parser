@@ -11,11 +11,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
-js-sys = "0.3"
-wasm-streams = "0.4"
-futures = "0.3"
 csv-core = "0.1"
 dpuse-csv-parser-shared = { path = "../dpuse_csv_parser_shared" } # The audit, the conversion and the batches, which every parser shares.
-serde-wasm-bindgen = "0.6"
 console_error_panic_hook = "0.1"

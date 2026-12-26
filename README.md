@@ -24,15 +24,13 @@ Read more in [About DPUse](https://www.dpuse.app/guide/getting-started/what-is-d
 
 <!-- OPENING_END -->
 
-A high-performance CSV parsing tool with Rust/WebAssembly core for the Data Positioning platform. Provides streaming CSV processing with automatic fallback for browsers without transferable ReadableStream support.
+A high-performance CSV parsing tool with a Rust/WebAssembly core for the Data Positioning platform. It reads a stream a chunk at a time, and audits and converts its values inside WebAssembly.
 
 ## Features
 
 - **High Performance**: Rust/WASM core using `csv-core` for efficient parsing
-- **Dual Mode Processing**:
-    - **Stream Mode**: For Chromium-based browsers with transferable ReadableStream support
-    - **Chunk Mode**: Fallback for Safari (iOS & macOS) without transferable stream support
-- **Progressive Callbacks**: Real-time progress updates during processing
+- **Parse, Audit and Convert**: Records as text, a column-by-column audit, or values read as each column's type
+- **Every Browser**: Reads the stream a chunk at a time, which Chromium, Firefox and Safari all support
 - **Single Load**: Dynamically loaded once and shared across all connectors
 - **Memory Efficient**: Streaming architecture processes large files without loading entire content into memory
 
@@ -82,7 +80,7 @@ Prerequisites:
 The tool encapsulates:
 
 - **Rust Core** (`rust/dpuse_tool_rust_csv_core_parser`): Low-level CSV parsing with `csv-core`
-- **TypeScript Wrapper** (`src/index.ts`): Browser-friendly API with automatic mode selection
+- **TypeScript Wrapper** (`src/index.ts`): Browser-friendly API
 - **WASM Binary**: Compiled once, bundled with the tool
 
 ### Example
@@ -96,11 +94,9 @@ import type { Tool as RustCsvCoreTool } from '@dpuse/dpuse-tool-rust-csv-core-pa
 // Load the tool (loaded once, shared across all uses)
 const csvTool = await loadTool<RustCsvCoreTool>(toolConfigs, 'rust-csv-core');
 
-// Process with transferable streams (Chromium)
-const result = await csvTool.processWithTransferableStream(readableStream, { delimiter: ',', hasHeaders: true }, (rowCount) => console.log(`Processed ${rowCount} rows`));
-
-// Process with chunks (Safari fallback)
-const result = await csvTool.processWithChunks(readableStream, { delimiter: ',', hasHeaders: true }, (rowCount) => console.log(`Processed ${rowCount} rows`));
+// Read the stream's records, a chunk at a time.
+const options = { abortSignal, chunkSize: 10_000, dataFormatId: 'dtv', encodingId: 'utf-8', valueDelimiterId: ',' };
+for await (const chunk of csvTool.parseStream(readableStream, options)) console.log(`Read ${chunk.records.length} records`);
 ```
 
 Structure:

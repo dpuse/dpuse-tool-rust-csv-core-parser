@@ -104,38 +104,6 @@ describe('Tool', () => {
         expect(new Tool(TOOL_CONFIGS).config).toEqual({ id: 'rust-csv-core', name: 'Rust Core CSV', version: '0.1.0' });
     });
 
-    describe.each(['processWithChunks', 'processWithTransferableStream'] as const)('%s', (methodName) => {
-        it('counts the data rows, leaving out the header row', async () => {
-            const onProgress = vi.fn();
-
-            const summary = await new Tool(TOOL_CONFIGS)[methodName](createStream('a,b\n1,2\n', '3,4\n5,6\n'), {}, onProgress);
-
-            expect(summary.processedRowCount).toBe(3);
-            expect(summary.failedRowCount).toBe(0);
-            expect(summary.durationMs).toBeGreaterThanOrEqual(0);
-            const reportedRowCount = onProgress.mock.calls.reduce((total, [count]) => total + (count as number), 0);
-            expect(reportedRowCount).toBe(3);
-        });
-
-        it('counts every row when there is no header row, with another delimiter', async () => {
-            const summary = await new Tool(TOOL_CONFIGS)[methodName](createStream('1;2\n3;4\n'), { delimiter: ';', hasHeaders: false });
-
-            expect(summary.processedRowCount).toBe(2);
-        });
-
-        it('counts a final row with no line ending', async () => {
-            const summary = await new Tool(TOOL_CONFIGS)[methodName](createStream('a,b\n1,2'));
-
-            expect(summary.processedRowCount).toBe(1);
-        });
-
-        it('counts a final quoted row with no line ending', async () => {
-            const summary = await new Tool(TOOL_CONFIGS)[methodName](createStream('a,b\n"1","x, y"'));
-
-            expect(summary.processedRowCount).toBe(1);
-        });
-    });
-
     describe('parseStream', () => {
         const parseStreamOptions = { abortSignal: new AbortController().signal, chunkSize: undefined, dataFormatId: 'dtv', encodingId: 'utf-8', valueDelimiterId: ',' } as const;
 
@@ -800,15 +768,5 @@ describe('Tool', () => {
 
             await expect(convertStream(stream, { abortSignal: abortController.signal, columnConfigs: [] })).rejects.toThrow('Stopped.');
         });
-    });
-
-    it('wraps a failure to read the stream in a connector error', async () => {
-        const failingStream = new ReadableStream<Uint8Array>({
-            pull(controller): void {
-                controller.error(new Error('Network lost.'));
-            }
-        });
-
-        await expect(new Tool(TOOL_CONFIGS).processWithChunks(failingStream)).rejects.toThrow('Failed to process CSV chunks.');
     });
 });

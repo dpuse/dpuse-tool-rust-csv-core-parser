@@ -1,6 +1,6 @@
 // ── DPUse Framework
 import type { AuditStreamOptions, ColumnReadingConfig, ConvertedColumn, ConvertedRecordsChunk } from '@dpuse/dpuse-shared';
-import { ConnectorError, constructTextDecoder, getValueDelimiterCharacter, parseDelimitedPreview } from '@dpuse/dpuse-shared'; // TODO: This should be  Module or Tool error?
+import { constructTextDecoder, getValueDelimiterCharacter, parseDelimitedPreview } from '@dpuse/dpuse-shared';
 import type { ConvertStreamOptions, ParseStreamOptions, ParseStreamSummary, SampleIssue, StoreValue, StreamAudit } from '@dpuse/dpuse-shared';
 import type { ParsedRecord, ParsedRecordsChunk, ParsePreviewOptions, ParsePreviewResult, ParserInterface } from '@dpuse/dpuse-shared';
 import type { StreamAuditResult, ToolConfig, ValueDelimiterId } from '@dpuse/dpuse-shared';
@@ -24,17 +24,6 @@ interface RecordIssue {
     id: keyof typeof ISSUE_MESSAGES;
     lineNumber: number;
     value: string | undefined;
-}
-
-export interface CsvProcessingOptions {
-    delimiter?: string;
-    hasHeaders?: boolean;
-}
-
-export interface CsvProcessingSummary {
-    processedRowCount: number;
-    failedRowCount: number;
-    durationMs?: number;
 }
 
 // ── Constants ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -80,8 +69,8 @@ const state: { rustBindingsPromise: Promise<RustBindings> | undefined } = {
 // ── Tools ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * Parses CSV with a Rust core compiled to WebAssembly, in one of two modes: a transferable ReadableStream where the
- * browser supports one (Chromium), or chunk by chunk where it does not (Safari).
+ * Parses delimited text with a Rust core compiled to WebAssembly. The stream's bytes are handed over a slice at a time,
+ * which every browser supports.
  */
 export class Tool implements ParserInterface {
     private readonly toolConfigs;
@@ -258,88 +247,6 @@ export class Tool implements ParserInterface {
             return { ...buildSummary(recordConverter), conversionDuration: recordConverter.conversionDuration + unpackDuration };
         } finally {
             recordConverter.free();
-        }
-    }
-
-    /**
-     * Process CSV data using transferable ReadableStream (Chromium path).
-     */
-    async processWithTransferableStream(
-        stream: ReadableStream<Uint8Array>,
-        options: CsvProcessingOptions = {},
-        onProgress?: (rowCount: number) => void
-    ): Promise<CsvProcessingSummary> {
-        const xxxx = await loadRustBindings();
-        const delimiter = options.delimiter?.codePointAt(0) ?? 44; // Default comma
-        const hasHeaders = options.hasHeaders ?? true;
-
-        const startTime = performance.now();
-        let processedRowCount = 0;
-
-        const progressCallback = (count: number): void => {
-            processedRowCount += count;
-            if (onProgress) onProgress(count);
-        };
-
-        try {
-            await xxxx.stream_csv(stream, progressCallback, delimiter, hasHeaders);
-            return {
-                processedRowCount,
-                failedRowCount: 0,
-                durationMs: performance.now() - startTime
-            };
-        } catch (error) {
-            throw new ConnectorError('Failed to process CSV stream.', 'dpuse-tool-rust-csv-core-parser|Tool|processWithTransferableStream', { cause: error });
-        }
-    }
-
-    /**
-     * Process CSV data using chunk-by-chunk approach (Safari fallback).
-     */
-    async processWithChunks(stream: ReadableStream<Uint8Array>, options: CsvProcessingOptions = {}, onProgress?: (rowCount: number) => void): Promise<CsvProcessingSummary> {
-        const { CsvSession } = await loadRustBindings();
-        const delimiter = options.delimiter?.codePointAt(0) ?? 44;
-        const hasHeaders = options.hasHeaders ?? true;
-
-        const startTime = performance.now();
-        let processedRowCount = 0;
-        const session = new CsvSession(delimiter, hasHeaders);
-
-        try {
-            const reader = stream.getReader();
-
-            try {
-                // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- The loop ends when the reader reports 'done'.
-                while (true) {
-                    const { value, done } = await reader.read();
-                    if (done) break;
-
-                    // if (value) {
-                    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- The WebAssembly bindings return untyped rows.
-                    const rows = session.pushChunk(value);
-                    const count = Array.isArray(rows) ? rows.length : 0;
-                    processedRowCount += count;
-                    if (onProgress && count > 0) onProgress(count);
-                    // }
-                }
-
-                // Finish processing
-                // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- The WebAssembly bindings return untyped rows.
-                const remainingRows = session.finish();
-                const remainingCount = Array.isArray(remainingRows) ? remainingRows.length : 0;
-                processedRowCount += remainingCount;
-                if (onProgress && remainingCount > 0) onProgress(remainingCount);
-
-                return {
-                    processedRowCount,
-                    failedRowCount: 0,
-                    durationMs: performance.now() - startTime
-                };
-            } finally {
-                reader.releaseLock();
-            }
-        } catch (error) {
-            throw new ConnectorError('Failed to process CSV chunks.', 'dpuse-tool-rust-csv-core-parser|Tool|processWithChunks', { cause: error });
         }
     }
 }
