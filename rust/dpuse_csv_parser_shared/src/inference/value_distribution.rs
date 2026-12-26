@@ -85,10 +85,18 @@ pub struct BinOutliers {
 // How many numbers lie in each power of ten, by its exponent: 1 to 9 under 0, 10 to 99 under 1.
 #[derive(Clone, Default)]
 struct MagnitudeCounts {
-    negative: BTreeMap<i64, u64>, // By the exponent of the number's size, so -10 to -99 is under 1.
-    positive: BTreeMap<i64, u64>,
+    negative: PowerCounts, // By the exponent of the number's size, so -10 to -99 is under 1.
+    positive: PowerCounts,
     prior_exponent: i64, // The power of ten of the number counted last, where the search for the next one starts, because most of a column's numbers are of a similar size.
     zero_count: u64,
+}
+
+// Counts by power of ten, in a list with a place for every power a number can have, so counting a number takes one
+// step however many powers its column holds. The list is set aside when the first number is counted, because most
+// histograms of a file count dates or nothing.
+#[derive(Clone, Default)]
+struct PowerCounts {
+    counts: Vec<u64>,
 }
 
 // A range of round width: a number of steps of one grid level.
@@ -108,6 +116,8 @@ struct PowerRanges {
 
 pub(super) const DAY_MILLISECONDS: f64 = 86_400_000.0;
 const EDGE_VALUE_COUNT: usize = 20; // Values kept at each end.
+const MIN_POWER_EXPONENT: i64 = -324; // The power of ten of the smallest number there is, which is the first place in 'PowerCounts'.
+const POWER_PLACE_COUNT: usize = 633; // A place for each power of ten up to 308, that of the largest number there is.
 const STEP_PLACE_COUNT: usize = 1024; // Places for the counts of steps, more than 'MAX_STEP_SPAN' and a power of two, so a step's place is its last ten bits.
 const STEP_PLACE_MASK: i64 = STEP_PLACE_COUNT as i64 - 1;
 const MAX_STEP_SPAN: f64 = 1000.0; // The most steps the values may span before the grid coarsens, which bounds the counts kept.
@@ -388,11 +398,11 @@ pub(super) fn merge_value_histograms(left: Option<&ValueHistogram>, right: Optio
             histogram.add_step_count(step, coarse_part.counts[find_step_place(step)]);
             step += 1.0;
         }
-        for (exponent, count) in &part.magnitude_counts.negative {
-            *histogram.magnitude_counts.negative.entry(*exponent).or_default() += count;
+        for (exponent, count) in part.magnitude_counts.negative.list() {
+            histogram.magnitude_counts.negative.add(exponent, count);
         }
-        for (exponent, count) in &part.magnitude_counts.positive {
-            *histogram.magnitude_counts.positive.entry(*exponent).or_default() += count;
+        for (exponent, count) in part.magnitude_counts.positive.list() {
+            histogram.magnitude_counts.positive.add(exponent, count);
         }
         histogram.magnitude_counts.zero_count += part.magnitude_counts.zero_count;
         histogram.value_count += part.value_count;
@@ -638,14 +648,32 @@ impl MagnitudeCounts {
             exponent += 1;
         }
         self.prior_exponent = exponent;
-        *if value < 0.0 { &mut self.negative } else { &mut self.positive }.entry(exponent).or_default() += 1;
+        if value < 0.0 { &mut self.negative } else { &mut self.positive }.add(exponent, 1);
+    }
+}
+
+impl PowerCounts {
+    fn add(&mut self, exponent: i64, count: u64) {
+        if self.counts.is_empty() {
+            self.counts = vec![0; POWER_PLACE_COUNT];
+        }
+        self.counts[(exponent - MIN_POWER_EXPONENT).clamp(0, POWER_PLACE_COUNT as i64 - 1) as usize] += count;
+    }
+
+    // The powers that hold a number, lowest first, each with its count.
+    fn list(&self) -> impl Iterator<Item = (i64, u64)> + '_ {
+        self.counts.iter().enumerate().filter(|(_, count)| **count != 0).map(|(place, count)| (place as i64 + MIN_POWER_EXPONENT, *count))
+    }
+
+    fn to_map(&self) -> BTreeMap<i64, u64> {
+        self.list().collect()
     }
 }
 
 // Equal ranges say little when most values fall in one of them, as when a column mixes small rates with national
 // totals. A log scale then shows how many values are in the units, the thousands, the billions and so on.
 fn is_log_scale_clearer(magnitude_counts: &MagnitudeCounts, bins: &[HistogramBin]) -> bool {
-    if magnitude_counts.negative.len() + magnitude_counts.positive.len() < LOG_SCALE_MIN_POWER_COUNT {
+    if magnitude_counts.negative.list().count() + magnitude_counts.positive.list().count() < LOG_SCALE_MIN_POWER_COUNT {
         return false;
     }
     let total_count: u64 = bins.iter().map(|bin| bin.count).sum();
@@ -661,7 +689,7 @@ fn is_log_scale_clearer(magnitude_counts: &MagnitudeCounts, bins: &[HistogramBin
 // largest in size first, then the range around zero, then positive numbers. Powers of ten between the values that hold
 // none are kept, because a gap is part of the shape.
 fn list_log_bins(magnitude_counts: &MagnitudeCounts) -> HistogramBins {
-    let MagnitudeCounts { negative, positive, zero_count, .. } = magnitude_counts;
+    let (negative, positive, zero_count) = (&magnitude_counts.negative.to_map(), &magnitude_counts.positive.to_map(), &magnitude_counts.zero_count);
     let (lowest_exponent, highest_exponent) = find_middle_exponents(negative, positive);
     let has_smaller_values = *zero_count > 0 || negative.keys().chain(positive.keys()).any(|exponent| *exponent < lowest_exponent);
     let maximum_group_count = MAX_BIN_COUNT as i64 - i64::from(has_smaller_values);

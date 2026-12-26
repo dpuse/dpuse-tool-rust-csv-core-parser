@@ -3,7 +3,7 @@
 
 use super::numeric::{NumericMeasure, UnitsId, classify_numeric_value};
 use super::temporal::{DateOrderEvidence, TemporalResult, describe_temporal_format, determine_date_order_evidence, infer_temporal_value, read_compact_temporal_value};
-use super::{CharacterClass, DateOrderId, DecimalSeparatorId, TypeKey, classify_character, trim, utf16_length};
+use super::{CharacterClass, DateOrderId, DecimalSeparatorId, FormatId, TypeKey, classify_character, trim, utf16_length};
 
 // ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -14,7 +14,7 @@ pub struct ValueClassification {
     pub currency_symbol_id: Option<&'static str>,
     pub date_order_id: Option<DateOrderId>,                  // The order the value proves.
     pub decimal_separator_id: Option<DecimalSeparatorId>,    // The separator the value proves is the decimal one.
-    pub format_id: Option<String>,
+    pub format_id: Option<FormatId>,
     pub has_leading_zero: bool, // A whole number written with a leading zero, as an identifier such as '007' is.
     pub is_ambiguous: bool,     // The value could be read two ways, and only its column can settle which.
     pub is_scientific: bool,
@@ -150,7 +150,8 @@ pub fn build_text_format_id(trimmed_value: &str) -> Option<String> {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-fn construct_classification(type_key: TypeKey, format_id: Option<String>) -> ValueClassification {
+fn construct_classification(type_key: TypeKey, format_text: Option<String>) -> ValueClassification {
+    let format_id = format_text.map(FormatId::Text);
     ValueClassification {
         ambiguous_separator_id: None,
         boolean_pair_id: None,

@@ -13,7 +13,7 @@ use super::column_profile::{ColumnProfile, ColumnReading, ValueDistribution};
 use super::numeric::UnitsId;
 use super::temporal::swap_day_and_month_parts;
 use super::text_formats::{TEXT_FORMAT_IDS, TextFormatId, is_text_format_value};
-use super::{DataTypeId, DateOrderId, DecimalSeparatorId, TypeKey, trim};
+use super::{DataTypeId, DateOrderId, DecimalSeparatorId, FormatId, TypeKey, is_same_key, trim};
 
 // ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -178,6 +178,7 @@ struct TallyCounts {
     decimal_comma_count: u64,
     decimal_point_count: u64,
     format_counts: Vec<(FormatGroup, OrderedCounts)>, // Until the column's type is known, so only its valid values' formats are kept.
+    plain_number_format_places: FxHashMap<(TypeKey, u8, u8), (usize, usize)>, // Where each plain number format counted so far is in 'format_counts', by type key and lengths, so its text is written once.
     inference_counts: Vec<(&'static str, u64)>,
     leading_zero_value_count: u64,
     month_first_count: u64,
@@ -229,6 +230,7 @@ impl ColumnTally {
                 decimal_comma_count: 0,
                 decimal_point_count: 0,
                 format_counts: Vec::new(),
+                plain_number_format_places: FxHashMap::default(),
                 inference_counts: Vec::new(),
                 leading_zero_value_count: 0,
                 month_first_count: 0,
@@ -400,14 +402,18 @@ impl TallyCounts {
         self.tally_text_formats(trimmed_value, classification.type_key, profile);
 
         let type_key = classification.type_key;
-        let Some(format_id) = classification.format_id.as_deref() else {
+        let Some(format_id) = classification.format_id.as_ref() else {
             increase_inference_count(&mut self.inference_counts, type_key.as_str(), 1);
             return;
         };
         if !classification.is_ambiguous {
             increase_inference_count(&mut self.inference_counts, type_key.as_str(), 1);
-            self.increase_format_count(FormatGroup::Type(type_key), format_id, 1);
-        } else if let Some(separator_id) = classification.ambiguous_separator_id {
+            self.increase_value_format_count(type_key, format_id);
+            return;
+        }
+        let format_text = format_id.to_text();
+        let format_id: &str = &format_text;
+        if let Some(separator_id) = classification.ambiguous_separator_id {
             // Whether it is whole or decimal depends on how its column reads its separator.
             match self.ambiguous_number_format_indexes.get(format_id) {
                 Some(&index) => self.ambiguous_number_formats[index].count += 1,
@@ -482,7 +488,7 @@ impl TallyCounts {
         });
     }
 
-    fn increase_format_count(&mut self, format_group: FormatGroup, format_id: &str, count: u64) {
+    fn increase_format_count(&mut self, format_group: FormatGroup, format_id: &str, count: u64) -> (usize, usize) {
         let index = match self.format_counts.iter().position(|(group, _)| *group == format_group) {
             Some(index) => index,
             None => {
@@ -490,36 +496,58 @@ impl TallyCounts {
                 self.format_counts.len() - 1
             }
         };
-        self.format_counts[index].1.increase_limited(format_id, count);
+        (index, self.format_counts[index].1.increase_limited(format_id, count))
+    }
+
+    // Counts the format of one value. A plain number's format is found by its lengths, and its text is written only the
+    // first time the column counts it. Where it was counted stays good, because formats are only ever added, and one
+    // that came after the limit is always counted with the others.
+    fn increase_value_format_count(&mut self, type_key: TypeKey, format_id: &FormatId) {
+        let FormatId::PlainNumber { written_length, fraction_digit_count } = *format_id else {
+            self.increase_format_count(FormatGroup::Type(type_key), &format_id.to_text(), 1);
+            return;
+        };
+        let key = (type_key, written_length, fraction_digit_count);
+        if let Some(&(group_index, entry_index)) = self.plain_number_format_places.get(&key) {
+            self.format_counts[group_index].1.entries[entry_index].1 += 1;
+            return;
+        }
+        let place = self.increase_format_count(FormatGroup::Type(type_key), &format_id.to_text(), 1);
+        self.plain_number_format_places.insert(key, place);
     }
 }
 
 fn increase_inference_count(inference_counts: &mut Vec<(&'static str, u64)>, type_key: &'static str, count: u64) {
-    match inference_counts.iter_mut().find(|(key, _)| *key == type_key) {
+    match inference_counts.iter_mut().find(|(key, _)| is_same_key(key, type_key)) {
         Some(entry) => entry.1 += count,
         None => inference_counts.push((type_key, count)),
     }
 }
 
 impl OrderedCounts {
-    fn increase(&mut self, key: &str, count: u64) {
+    // Gives where the key is counted, in the order the keys were first counted.
+    fn increase(&mut self, key: &str, count: u64) -> usize {
         match self.indexes.get(key) {
-            Some(&index) => self.entries[index].1 += count,
+            Some(&index) => {
+                self.entries[index].1 += count;
+                index
+            }
             None => {
                 self.indexes.insert(key.to_string(), self.entries.len());
                 self.entries.push((key.to_string(), count));
+                self.entries.len() - 1
             }
         }
     }
 
-    // A format that is new once the limit is reached is counted with the others.
-    fn increase_limited(&mut self, format_id: &str, count: u64) {
+    // A format that is new once the limit is reached is counted with the others. Gives where the format is counted.
+    fn increase_limited(&mut self, format_id: &str, count: u64) -> usize {
         // Looked up once, because this runs for every value of a file and nearly every one has a format counted before.
         if let Some(&index) = self.indexes.get(format_id) {
             self.entries[index].1 += count;
-            return;
+            return index;
         }
-        self.increase(if self.entries.len() >= MAX_FORMAT_COUNT { OTHER_FORMATS_ID } else { format_id }, count);
+        self.increase(if self.entries.len() >= MAX_FORMAT_COUNT { OTHER_FORMATS_ID } else { format_id }, count)
     }
 
     fn total(&self) -> u64 {
@@ -641,6 +669,7 @@ impl TallyCounts {
         }
         self.inference_counts.clear();
         self.format_counts.clear();
+        self.plain_number_format_places.clear();
         for CompactTemporalFormat { count, format, type_key } in std::mem::take(&mut self.compact_temporal_formats) {
             increase_inference_count(&mut self.inference_counts, type_key.as_str(), count);
             self.increase_format_count(FormatGroup::Type(type_key), format, count);

@@ -32,8 +32,9 @@ fn classifies_each_value_case() {
         let mut actual = json!({ "value": value, "typeKey": classification.type_key.as_str(), "expected": describe_inferred_value(value, &classification) });
         if let Some(temporal_result) = classification.temporal_result.filter(|_| classification.numeric_measure.is_none()) {
             actual["format"] = json!(temporal_result.format);
-            if classification.format_id.as_deref() != Some(temporal_result.format) {
-                actual["formatId"] = json!(classification.format_id);
+            let format_text = classification.format_id.as_ref().map(|format_id| format_id.to_text());
+            if format_text.as_deref() != Some(temporal_result.format) {
+                actual["formatId"] = json!(format_text);
             }
         }
         if &actual != case {

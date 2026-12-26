@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use super::currency_names::{CURRENCY_SYMBOLS, MAX_CURRENCY_NAME_LENGTH, find_currency_name};
 use super::javascript::floor_log10;
-use super::{DecimalSeparatorId, MAX_SAFE_INTEGER, TypeKey, is_ascii_digits, is_safe_integer, is_whitespace, trim, trim_end, trim_start, utf16_length};
+use super::{DecimalSeparatorId, FormatId, MAX_SAFE_INTEGER, TypeKey, is_ascii_digits, is_safe_integer, is_whitespace, trim, trim_end, trim_start};
 
 // ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -56,7 +56,7 @@ pub struct NumericClassification {
     pub ambiguous_separator_id: Option<DecimalSeparatorId>, // The separator that could be either, for a value its column must settle.
     pub currency_symbol_id: Option<&'static str>,
     pub decimal_separator_id: Option<DecimalSeparatorId>, // The separator the value proves is the decimal one.
-    pub format_id: String,
+    pub format_id: FormatId,
     pub has_leading_zero: bool, // A whole number written with a leading zero, as an identifier such as '007' is.
     pub is_ambiguous: bool,
     pub is_scientific: bool,
@@ -917,11 +917,16 @@ fn has_leading_zero(normalized_number: &str) -> bool {
 
 // Describes how a number is written: its digits, each a '9', with its separators, decoration and accounting negative,
 // but not its sign. So '99' and '99,9' differ, and '1,234.50' and '9,876.54' share '9,999.99'.
-fn build_number_format_id(reading: &NumberReading) -> String {
-    let written_length = utf16_length(&reading.written_number);
+fn build_number_format_id(reading: &NumberReading) -> FormatId {
+    // A plain number is written in digits and a '.', each one byte, so its length needs no counting.
+    let written_length = reading.written_number.len();
     if reading.is_plain && written_length <= MAX_KEPT_FORMAT_LENGTH {
-        return build_plain_number_format_id(written_length, reading.fraction_digit_count);
+        return FormatId::PlainNumber { written_length: written_length as u8, fraction_digit_count: reading.fraction_digit_count as u8 };
     }
+    FormatId::Text(build_decorated_number_format_id(reading))
+}
+
+fn build_decorated_number_format_id(reading: &NumberReading) -> String {
     let number_text = build_number_mask(&reading.written_number);
     let format_id = match (reading.units_id, reading.currency_symbol_id) {
         (UnitsId::Percentage, _) if reading.is_percentage_prefix => format!("%{number_text}"),
@@ -936,9 +941,8 @@ fn build_number_format_id(reading: &NumberReading) -> String {
     if reading.has_trailing_minus { format!("{format_id}-") } else { format_id }
 }
 
-// A plain number has no decoration, so its format is its digits and its '.'. Written into one string, because this
-// runs for every number of a file, and 'format!' with a string for each side of the '.' is several times slower.
-fn build_plain_number_format_id(written_length: usize, fraction_digit_count: usize) -> String {
+// A plain number has no decoration, so its format is its digits and its '.'.
+pub(super) fn build_plain_number_format_id(written_length: usize, fraction_digit_count: usize) -> String {
     if fraction_digit_count == 0 {
         return "9".repeat(written_length);
     }

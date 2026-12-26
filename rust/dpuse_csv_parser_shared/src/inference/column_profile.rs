@@ -15,7 +15,7 @@ use super::numeric::{NumericMeasure, NumericValue, measure_numeric_value};
 use super::temporal::{TemporalResult, TemporalSubtype, read_compact_temporal_value, read_day_first_temporal_value};
 use super::text_formats::{TextFormatId, is_text_format_value};
 use super::value_distribution::{BinOutliers, DAY_MILLISECONDS, SortValue, ValueEdges, ValueHistogram, ValueSample, list_histogram_bins, merge_value_edges, merge_value_histograms};
-use super::{DataTypeId, DateOrderId, DecimalSeparatorId, utf16_length};
+use super::{DataTypeId, DateOrderId, DecimalSeparatorId, is_same_key, utf16_length};
 
 // ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -217,12 +217,12 @@ impl ColumnProfile {
         if self.prior_counted_value.is_some() && trimmed_value == self.prior_value {
             return Some(CountedValueId::Prior);
         }
-        let length = utf16_length(trimmed_value);
-        if !self.is_keeping_values || length > MAX_COUNTED_VALUE_SIZE {
+        // A value's length is never more than its bytes, so most values are known to be short enough without counting it.
+        if !self.is_keeping_values || (trimmed_value.len() > MAX_COUNTED_VALUE_SIZE && utf16_length(trimmed_value) > MAX_COUNTED_VALUE_SIZE) {
             return None;
         }
         // Once only the values that stand out are kept, a value of another length than any of them is not looked up.
-        if !self.is_adding_values && self.kept_value_lengths & (1 << length.min(MAX_LENGTH_BIT)) == 0 {
+        if !self.is_adding_values && self.kept_value_lengths & (1 << utf16_length(trimmed_value).min(MAX_LENGTH_BIT)) == 0 {
             return None;
         }
         let counted_value_id = self.value_indexes.get(trimmed_value).map(|index| CountedValueId::Kept(*index));
@@ -272,7 +272,7 @@ impl ColumnProfile {
             let type_key = counted_value.type_key;
             let counted_classification = Rc::clone(&counted_value.classification);
             let reading_values = counted_value.reading_values.take();
-            if !self.repeated_type_keys.contains(&type_key) {
+            if !self.repeated_type_keys.iter().any(|key| is_same_key(key, type_key)) {
                 self.repeated_type_keys.push(type_key);
             }
             let reading_values = match reading_values {
@@ -442,7 +442,7 @@ impl ColumnProfile {
     // its neighbours.
     fn add_distinct_value(&mut self, value: &str, classification: &ValueClassification) {
         let type_key = classification.type_key.as_str();
-        let index = match self.distinct_sketches.iter().position(|(key, _)| *key == type_key) {
+        let index = match self.distinct_sketches.iter().position(|(key, _)| is_same_key(key, type_key)) {
             Some(index) => index,
             None => {
                 self.distinct_sketches.push((type_key, DistinctSketch::new()));
@@ -478,7 +478,7 @@ impl ColumnProfile {
             let hashed_value = &mut self.counted_values[index];
             hashed_value.count += 1;
             let type_key = hashed_value.type_key;
-            if !self.repeated_type_keys.contains(&type_key) {
+            if !self.repeated_type_keys.iter().any(|key| is_same_key(key, type_key)) {
                 self.repeated_type_keys.push(type_key);
             }
             return;
@@ -496,7 +496,7 @@ impl ColumnProfile {
     }
 
     fn sample_value(&mut self, trimmed_value: &str, type_key: &'static str) {
-        if self.full_sample_type_keys.contains(&type_key) {
+        if self.full_sample_type_keys.iter().any(|key| is_same_key(key, type_key)) {
             return;
         }
         let type_samples = establish_samples(&mut self.samples, type_key);
@@ -521,7 +521,7 @@ fn hash_text(text: &str) -> u64 {
 }
 
 fn establish_samples<'a>(samples: &'a mut Vec<(&'static str, Vec<String>)>, type_key: &'static str) -> &'a mut Vec<String> {
-    let index = match samples.iter().position(|(key, _)| *key == type_key) {
+    let index = match samples.iter().position(|(key, _)| is_same_key(key, type_key)) {
         Some(index) => index,
         None => {
             samples.push((type_key, Vec::with_capacity(SAMPLE_VALUE_COUNT)));
@@ -532,7 +532,7 @@ fn establish_samples<'a>(samples: &'a mut Vec<(&'static str, Vec<String>)>, type
 }
 
 fn establish_range<'a>(ranges: &'a mut Vec<(&'static str, ValueRange)>, key: &'static str) -> &'a mut ValueRange {
-    let index = match ranges.iter().position(|(range_key, _)| *range_key == key) {
+    let index = match ranges.iter().position(|(range_key, _)| is_same_key(range_key, key)) {
         Some(index) => index,
         None => {
             ranges.push((key, ValueRange::default()));

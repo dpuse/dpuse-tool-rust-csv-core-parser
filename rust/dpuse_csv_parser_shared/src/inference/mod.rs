@@ -59,6 +59,26 @@ impl DateOrderId {
     }
 }
 
+/// How a value is written, such as '99.99' or 'XX-9999'. A plain number's is its digits and its '.', which its two
+/// lengths say in full. So it is kept as those and written out only when its text is needed, because writing the text
+/// for every number of a file was most of the cost of counting its format.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormatId {
+    PlainNumber { written_length: u8, fraction_digit_count: u8 },
+    Text(String),
+}
+
+impl FormatId {
+    pub fn to_text(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            FormatId::PlainNumber { written_length, fraction_digit_count } => {
+                std::borrow::Cow::Owned(numeric::build_plain_number_format_id(usize::from(*written_length), usize::from(*fraction_digit_count)))
+            }
+            FormatId::Text(text) => std::borrow::Cow::Borrowed(text),
+        }
+    }
+}
+
 /// What a value was read as. The text of each is the type key the TypeScript audit counts by.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TypeKey {
@@ -138,6 +158,12 @@ pub fn trim_start(text: &str) -> &str {
 
 pub fn trim_end(text: &str) -> &str {
     text.trim_end_matches(is_whitespace)
+}
+
+/// Whether two keys are the same. Nearly every key comes from one place in the code, so two that are the same are
+/// usually the same text in memory, which is told without reading it.
+pub(crate) fn is_same_key(left: &'static str, right: &'static str) -> bool {
+    std::ptr::eq(left, right) || left == right
 }
 
 // ── JavaScript ─ What the TypeScript gets from the language itself, done the same way here.
